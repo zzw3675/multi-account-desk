@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+<title>Multi-Account Desk</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <header>
+      <div class="brand">Multi-Account Desk</div>
+      <button id="addBtn" class="primary" title="新增账号">+ 新增</button>
+    </header>
+    <input id="search" type="search" placeholder="搜索账号…">
+    <nav id="accountList"></nav>
+    <footer>
+      <button id="poolBtn" class="wide">代理池 <span id="poolCount" class="badge"></span></button>
+      <div class="hint">Ctrl/Cmd + 1~9 切号 · Ctrl+Tab 轮换<br>拖拽账号可排序</div>
+    </footer>
+  </aside>
+
+  <div id="toolbar">
+    <button id="toggleSidebar" title="折叠侧边栏">☰</button>
+    <button id="backBtn" title="后退">←</button>
+    <button id="forwardBtn" title="前进">→</button>
+    <button id="reloadBtn" title="刷新">⟳</button>
+    <button id="homeBtn" title="回到账号主页">⌂</button>
+    <div id="urlBar" title="">未选择账号</div>
+    <span id="exitIp" class="chip" hidden></span>
+    <button id="testIpBtn" title="测当前账号出口 IP">测 IP</button>
+    <button id="externalBtn" title="在系统浏览器打开当前页">外部打开</button>
+  </div>
+
+  <div id="empty">
+    <h1>还没有账号</h1>
+    <p>点左上角「+ 新增」，给每个账号起个名、选平台、绑一条独立代理。<br>每个账号的登录态完全隔离，登一次就长期保留。</p>
+    <button id="emptyAdd" class="primary big">+ 新增第一个账号</button>
+  </div>
+
+  <div id="modalMask" hidden>
+    <form id="accountForm">
+      <h2 id="formTitle">新增账号</h2>
+      <label>账号名
+        <input id="fName" placeholder="留空自动命名，如 Muse 1号">
+      </label>
+      <label>平台
+        <select id="fPreset">
+          <option value="https://muse.ai">Muse · Meta</option>
+          <option value="https://chatgpt.com">ChatGPT</option>
+          <option value="https://claude.ai">Claude</option>
+          <option value="https://gemini.google.com">Gemini</option>
+          <option value="https://cue.im">Cue · Manus</option>
+          <option value="https://www.doubao.com">豆包</option>
+          <option value="https://grok.com">Grok</option>
+          <option value="custom">自定义网址…</option>
+        </select>
+      </label>
+      <label>网址
+        <input id="fUrl" required placeholder="https://…">
+      </label>
+      <label>独立代理（留空 = 自动从代理池分配）
+        <input id="fProxy" placeholder="http://user:pass@host:port 或 host:port:user:pass">
+      </label>
+      <div class="row">
+        <button type="button" id="testProxyBtn">测这条代理</button>
+        <span id="proxyResult" class="muted"></span>
+      </div>
+      <label>标记颜色
+        <input id="fColor" type="color" value="#4f7cff">
+      </label>
+      <div id="fpBox" class="muted" hidden></div>
+      <div class="row" id="fpRow" hidden>
+        <button type="button" id="regenFpBtn">重新生成指纹</button>
+        <span class="muted">换一台“新设备”，页面会刷新</span>
+      </div>
+      <div id="formError" class="error" hidden></div>
+      <div class="row end">
+        <button type="button" id="cancelBtn">取消</button>
+        <button type="submit" class="primary">保存</button>
+      </div>
+    </form>
+  </div>
+
+
+  <div id="poolMask" hidden>
+    <div id="poolPanel">
+      <header>
+        <h2>代理池</h2>
+        <button id="poolClose">关闭</button>
+      </header>
+      <p class="muted">把一堆代理粘进来，一行一条。支持 <code>host:port:user:pass</code>、<code>user:pass@host:port</code>、<code>socks5://…</code> 等格式，自动去重。</p>
+      <textarea id="poolText" rows="6" placeholder="1.2.3.4:8080:alice:secret&#10;socks5://5.6.7.8:1080&#10;http://user:pass@9.9.9.9:3128"></textarea>
+      <div class="row wrap">
+        <button id="poolImportBtn" class="primary">导入到池子</button>
+        <button id="poolTestBtn">全部测活</button>
+        <button id="poolAssignBtn">分配给无代理账号</button>
+        <button id="poolReassignBtn">全部重新分配</button>
+        <button id="poolClearBtn">清理未使用</button>
+      </div>
+      <div class="row wrap">
+        <label class="check"><input type="checkbox" id="autoAssignChk"> 新建账号自动从池子分配代理</label>
+        <span id="poolStats" class="muted"></span>
+      </div>
+      <div id="poolResult" class="muted"></div>
+      <div id="poolList"></div>
+      <hr>
+      <h3>批量建号</h3>
+      <p class="muted">一次建多个同平台账号，自动命名、自动一人一条代理。建好后逐个点进去登录即可。</p>
+      <div class="row wrap">
+        <select id="bPreset">
+          <option value="https://muse.ai">Muse · Meta</option>
+          <option value="https://chatgpt.com">ChatGPT</option>
+          <option value="https://claude.ai">Claude</option>
+          <option value="https://gemini.google.com">Gemini</option>
+          <option value="https://cue.im">Cue · Manus</option>
+          <option value="https://www.doubao.com">豆包</option>
+          <option value="https://grok.com">Grok</option>
+        </select>
+        <input id="bCount" type="number" min="1" max="100" value="5" style="width:90px">
+        <span class="muted">个</span>
+        <button id="batchCreateBtn" class="primary">批量创建</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

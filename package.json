@@ -1,0 +1,53 @@
+{
+  "build": {
+    "appId": "com.local.multi-account-desk",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": "AppImage"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": "dmg"
+    },
+    "productName": "MultiAccountDesk",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "artifactName": "MultiAccountDesk-Setup-${version}.${ext}",
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Multi-Account Desk"
+    }
+  },
+  "description": "Multi-Account Desk：多账号桌面平台，侧边栏一键切号，每账号独立登录态、独立代理、独立指纹",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "main": "src/main.js",
+  "name": "multi-account-desk",
+  "private": true,
+  "scripts": {
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/proxy.js && node --check src/renderer/app.js && node --check src/fingerprint.js",
+    "dist": "electron-builder",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
+    "start": "electron .",
+    "test": "node --test test/proxy.test.js test/fingerprint.test.js"
+  },
+  "version": "0.3.0"
+}

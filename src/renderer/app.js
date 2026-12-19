@@ -1,0 +1,359 @@
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+let accounts = [];
+let pool = [];
+let autoAssign = true;
+let activeId = null;
+let editingId = null;
+let toastTimer = null;
+
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+function cleanErr(err) {
+  return String(err && err.message || err).replace(/^Error invoking remote method '[^']+': Error: /, '');
+}
+
+function hostOf(url) {
+  try { return new URL(url).hostname; } catch { return url; }
+}
+
+function render() {
+  const keyword = $('search').value.trim().toLowerCase();
+  const list = $('accountList');
+  list.innerHTML = '';
+
+  accounts
+    .filter((a) => !keyword || a.name.toLowerCase().includes(keyword) || hostOf(a.url).includes(keyword))
+    .forEach((a) => {
+      const row = document.createElement('div');
+      row.className = 'account' + (a.id === activeId ? ' active' : '');
+      row.draggable = true;
+      row.dataset.id = a.id;
+
+      const avatar = document.createElement('div');
+      avatar.className = 'avatar';
+      avatar.style.background = a.color || '#4f7cff';
+      avatar.textContent = (a.name || '?').trim().slice(0, 1).toUpperCase();
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = a.name;
+      const sub = document.createElement('div');
+      sub.className = 'sub';
+      const ip = a.state && a.state.exitIp ? ` · IP ${a.state.exitIp}` : '';
+      const tz = a.fingerprint ? ` · ${a.fingerprint.timezone}` : '';
+      sub.textContent = `${hostOf(a.url)}${ip}${tz}`;
+      meta.append(name, sub);
+
+      const badge = document.createElement('span');
+      badge.className = 'badge' + (a.proxy ? ' proxy' : '');
+      badge.textContent = a.proxy ? '代理' : '直连';
+      badge.title = a.proxyMasked || '未绑定代理';
+
+      const ops = document.createElement('div');
+      ops.className = 'ops';
+      const edit = document.createElement('button');
+      edit.textContent = '编辑';
+      edit.onclick = (e) => { e.stopPropagation(); openForm(a); };
+      const clear = document.createElement('button');
+      clear.textContent = '清登录';
+      clear.title = '清除该账号全部登录态与缓存';
+      clear.onclick = async (e) => {
+        e.stopPropagation();
+        if (confirm(`清除「${a.name}」的登录态？下次需要重新登录。`)) {
+          await window.api.clearData(a.id);
+          toast('已清除登录态');
+        }
+      };
+      const swap = document.createElement('button');
+      swap.textContent = '换IP';
+      swap.title = '从代理池换一条空闲代理';
+      swap.onclick = async (e) => {
+        e.stopPropagation();
+        try {
+          const data = await window.api.poolSwap(a.id);
+          applyData(data);
+          toast(`「${a.name}」已换代理：${data.proxyMasked}`);
+        } catch (err) { toast(cleanErr(err)); }
+      };
+      const del = document.createElement('button');
+      del.textContent = '删除';
+      del.onclick = async (e) => {
+        e.stopPropagation();
+        if (confirm(`删除账号「${a.name}」？其登录态和缓存会一并清除。`)) {
+          const data = await window.api.remove(a.id);
+          applyData(data);
+          toast('已删除');
+        }
+      };
+      ops.append(swap, edit, clear, del);
+      row.append(avatar, meta, badge, ops);
+      row.onclick = () => window.api.activate(a.id);
+
+      row.addEventListener('dragstart', () => row.classList.add('dragging'));
+      row.addEventListener('dragend', () => {
+        row.classList.remove('dragging');
+        const ids = [...list.querySelectorAll('.account')].map((el) => el.dataset.id);
+        // 搜索过滤时只提交可见顺序会打乱全序，过滤状态下不保存排序
+        if (!keyword && ids.length === accounts.length) window.api.reorder(ids);
+      });
+      row.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        const dragging = list.querySelector('.dragging');
+        if (!dragging || dragging === row) return;
+        const rect = row.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        list.insertBefore(dragging, after ? row.nextSibling : row);
+      });
+
+      list.appendChild(row);
+    });
+
+  const active = accounts.find((a) => a.id === activeId);
+  $('empty').hidden = accounts.length > 0;
+  const st = active && active.state;
+  $('urlBar').textContent = st && st.url ? st.url : (active ? active.url : '未选择账号');
+  $('urlBar').title = $('urlBar').textContent;
+  $('backBtn').disabled = !(st && st.canGoBack);
+  $('forwardBtn').disabled = !(st && st.canGoForward);
+  const chip = $('exitIp');
+  if (st && st.exitIp) {
+    chip.hidden = false;
+    chip.textContent = `出口 IP ${st.exitIp}`;
+  } else {
+    chip.hidden = true;
+  }
+}
+
+function applyData(data) {
+  if (data.accounts) accounts = data.accounts;
+  if (data.pool) pool = data.pool;
+  if (data.settings) autoAssign = !!data.settings.autoAssign;
+  if ('activeId' in data) activeId = data.activeId || null;
+  render();
+  renderPool();
+}
+
+function renderPool() {
+  const used = pool.filter((x) => x.usedBy).length;
+  const ok = pool.filter((x) => x.status && x.status.ok).length;
+  const fail = pool.filter((x) => x.status && !x.status.ok).length;
+  $('poolCount').textContent = pool.length ? `${pool.length} 条 · 空闲 ${pool.length - used}` : '空';
+  $('poolStats').textContent = pool.length
+    ? `共 ${pool.length} 条 · 已分配 ${used} · 空闲 ${pool.length - used} · 测活通过 ${ok} · 失败 ${fail}`
+    : '池子是空的，先粘一堆代理导入';
+  $('autoAssignChk').checked = autoAssign;
+  const list = $('poolList');
+  list.innerHTML = '';
+  for (const item of pool) {
+    const row = document.createElement('div');
+    row.className = 'pool-item';
+    const addr = document.createElement('span');
+    addr.className = 'addr'; addr.textContent = item.masked; addr.title = item.masked;
+    const who = document.createElement('span');
+    who.className = 'who'; who.textContent = item.usedBy ? `→ ${item.usedBy}` : '空闲';
+    const st = document.createElement('span');
+    if (!item.status) { st.className = 'st-none'; st.textContent = '未测'; }
+    else if (item.status.ok) { st.className = 'st-ok'; st.textContent = `${item.status.ip} · ${item.status.ms}ms`; }
+    else { st.className = 'st-fail'; st.textContent = '不通'; }
+    const del = document.createElement('button');
+    del.textContent = '删';
+    del.onclick = async () => applyData(await window.api.poolRemove(item.proxy));
+    row.append(addr, who, st, del);
+    list.appendChild(row);
+  }
+}
+
+// ---------- 表单 ----------
+
+function openForm(account) {
+  editingId = account ? account.id : null;
+  $('formTitle').textContent = account ? '编辑账号' : '新增账号';
+  $('fName').value = account ? account.name : '';
+  $('fUrl').value = account ? account.url : $('fPreset').value === 'custom' ? '' : $('fPreset').value;
+  $('fProxy').value = account ? account.proxy : '';
+  $('fColor').value = account ? (account.color || '#4f7cff') : '#4f7cff';
+  $('proxyResult').textContent = '';
+  const fp = account && account.fingerprint;
+  $('fpBox').hidden = !fp;
+  $('fpRow').hidden = !fp;
+  if (fp) {
+    $('fpBox').textContent =
+      `指纹：${fp.screen} · ${fp.cores}核/${fp.memory}GB · ${fp.timezone} · ${fp.locale} · ${fp.gpu.replace(/^ANGLE \(|,.*$/g, '')}`;
+  }
+  $('formError').hidden = true;
+  const presetValues = [...$('fPreset').options].map((o) => o.value);
+  $('fPreset').value = account && presetValues.includes(account.url) ? account.url : (account ? 'custom' : $('fPreset').value);
+  $('modalMask').hidden = false;
+  $('fName').focus();
+}
+
+function closeForm() {
+  $('modalMask').hidden = true;
+  editingId = null;
+}
+
+$('fPreset').addEventListener('change', () => {
+  if ($('fPreset').value !== 'custom') $('fUrl').value = $('fPreset').value;
+  else $('fUrl').focus();
+});
+
+$('testProxyBtn').addEventListener('click', async () => {
+  const proxy = $('fProxy').value.trim();
+  $('proxyResult').textContent = '测试中…';
+  try {
+    const r = await window.api.testProxy(proxy);
+    $('proxyResult').textContent = `出口 IP ${r.ip} · ${r.ms}ms`;
+  } catch (err) {
+    $('proxyResult').textContent = `失败：${cleanErr(err)}`;
+  }
+});
+
+$('accountForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = {
+    name: $('fName').value.trim(),
+    url: $('fUrl').value.trim(),
+    proxy: $('fProxy').value.trim(),
+    color: $('fColor').value,
+  };
+  try {
+    const data = editingId
+      ? await window.api.update(editingId, input)
+      : await window.api.create(input);
+    applyData(data);
+    closeForm();
+    toast(editingId ? '已保存' : '账号已添加，在右侧登录即可');
+  } catch (err) {
+    const box = $('formError');
+    box.textContent = cleanErr(err);
+    box.hidden = false;
+  }
+});
+
+$('cancelBtn').addEventListener('click', closeForm);
+$('regenFpBtn').addEventListener('click', async () => {
+  if (!editingId) return;
+  if (!confirm('重新生成该账号指纹？相当于换一台新设备登录，页面会刷新。')) return;
+  applyData(await window.api.regenFingerprint(editingId));
+  toast('指纹已重新生成');
+  closeForm();
+});
+$('modalMask').addEventListener('click', (e) => { if (e.target === $('modalMask')) closeForm(); });
+$('addBtn').addEventListener('click', () => openForm(null));
+$('emptyAdd').addEventListener('click', () => openForm(null));
+$('search').addEventListener('input', render);
+
+// ---------- 工具栏 ----------
+
+$('backBtn').addEventListener('click', () => window.api.nav('back'));
+$('forwardBtn').addEventListener('click', () => window.api.nav('forward'));
+$('reloadBtn').addEventListener('click', () => window.api.nav('reload'));
+$('homeBtn').addEventListener('click', () => window.api.nav('home'));
+$('externalBtn').addEventListener('click', () => window.api.nav('external'));
+$('testIpBtn').addEventListener('click', async () => {
+  if (!activeId) { toast('先选一个账号'); return; }
+  $('testIpBtn').disabled = true;
+  $('testIpBtn').textContent = '测…';
+  try {
+    const r = await window.api.testIp(activeId);
+    toast(`出口 IP ${r.ip} · ${r.ms}ms`);
+  } catch (err) {
+    toast(`测 IP 失败：${cleanErr(err)}`);
+  } finally {
+    $('testIpBtn').disabled = false;
+    $('testIpBtn').textContent = '测 IP';
+  }
+});
+
+$('toggleSidebar').addEventListener('click', () => {
+  const collapsed = document.body.classList.toggle('collapsed');
+  window.api.setSidebarWidth(collapsed ? 0 : 288);
+});
+
+// ---------- 代理池面板 ----------
+
+$('poolBtn').addEventListener('click', () => { $('poolMask').hidden = false; renderPool(); $('poolText').focus(); });
+$('poolClose').addEventListener('click', () => { $('poolMask').hidden = true; });
+$('poolMask').addEventListener('click', (e) => { if (e.target === $('poolMask')) $('poolMask').hidden = true; });
+
+$('poolImportBtn').addEventListener('click', async () => {
+  const text = $('poolText').value;
+  if (!text.trim()) { toast('先粘贴代理，一行一条'); return; }
+  const r = await window.api.poolImport(text);
+  $('poolText').value = '';
+  $('poolResult').textContent =
+    `导入完成：新增 ${r.added} 条` +
+    (r.duplicates ? `，重复跳过 ${r.duplicates} 条` : '') +
+    (r.invalid.length ? `，无法识别 ${r.invalid.length} 行：${r.invalid.slice(0, 3).join(' / ')}` : '') +
+    `。池子共 ${r.total} 条。` + (r.autoAssigned ? ` 已自动分配给 ${r.autoAssigned} 个无代理账号。` : '');
+  applyData(await window.api.list());
+});
+
+$('poolTestBtn').addEventListener('click', async () => {
+  if (!pool.length) { toast('池子是空的'); return; }
+  $('poolTestBtn').disabled = true;
+  $('poolResult').textContent = `测活中（共 ${pool.length} 条，并发 8）…`;
+  try {
+    const r = await window.api.poolTestAll();
+    applyData(r);
+    $('poolResult').textContent = `测活完成：通过 ${r.ok} 条，失败 ${r.fail} 条。分配时会优先用通过且快的。`;
+  } finally { $('poolTestBtn').disabled = false; }
+});
+
+$('poolAssignBtn').addEventListener('click', async () => {
+  const r = await window.api.poolAssign('empty');
+  applyData(r);
+  toast(r.assigned ? `已给 ${r.assigned} 个账号分配代理` : '没有需要分配的账号，或池子没空闲代理');
+  if (r.stillEmpty) $('poolResult').textContent = `还有 ${r.stillEmpty} 个账号没代理，池子空闲不够，再导入一些。`;
+});
+
+$('poolReassignBtn').addEventListener('click', async () => {
+  if (!confirm('全部账号重新分配代理？已登录的页面会刷新，登录态不受影响。')) return;
+  const r = await window.api.poolAssign('all');
+  applyData(r);
+  toast(`重新分配完成，${r.assigned} 个账号换了代理`);
+});
+
+$('poolClearBtn').addEventListener('click', async () => {
+  const r = await window.api.poolClearUnused();
+  applyData(r);
+  toast(`已清理 ${r.removed} 条未使用代理`);
+});
+
+$('autoAssignChk').addEventListener('change', async (e) => {
+  applyData(await window.api.setAutoAssign(e.target.checked));
+});
+
+$('batchCreateBtn').addEventListener('click', async () => {
+  const count = Number($('bCount').value) || 1;
+  try {
+    const r = await window.api.createBatch({ url: $('bPreset').value, count });
+    applyData(r);
+    $('poolMask').hidden = true;
+    toast(`已创建 ${r.created} 个账号，${r.withProxy} 个自动分配了代理`);
+  } catch (err) { toast(cleanErr(err)); }
+});
+
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    document.body.classList.remove('collapsed');
+    window.api.setSidebarWidth(288);
+    $('search').focus();
+    $('search').select();
+  }
+});
+
+window.api.onUpdated(applyData);
+window.api.onToast(toast);
+window.api.list().then(applyData);
