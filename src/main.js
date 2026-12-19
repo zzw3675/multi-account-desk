@@ -23,6 +23,7 @@ const TOOLBAR_HEIGHT = 52;
 const MAX_ALIVE_VIEWS = 6;
 
 let mainWindow = null;
+let modalOpen = false;
 let sidebarWidth = SIDEBAR_DEFAULT;
 let accounts = [];
 let proxyPool = [];
@@ -110,18 +111,18 @@ function publicState() {
   const used = usedProxyMap();
   return {
     activeId,
-    settings: { autoAssign: settings.autoAssign, density: settings.density || 'comfort' },
+    settings: { autoAssign: settings.autoAssign, density: settings.density || 'comfort', theme: settings.theme || 'violet' },
     accounts: accounts.map((a) => ({
       id: a.id, name: a.name, url: a.url, color: a.color, note: a.note || '', tags: a.tags || [], quota: a.quota || '', quotaReset: a.quotaReset || '',
-      proxy: a.proxy || '', proxyMasked: a.proxy ? maskProxy(a.proxy) : '',
+      hasProxy: !!a.proxy, proxyMasked: a.proxy ? maskProxy(a.proxy) : '',
       state: viewState.get(a.id) || null,
       fingerprint: (() => { const f = profileFor(a); return {
         screen: `${f.screen.width}x${f.screen.height}`, cores: f.hardwareConcurrency,
         memory: f.deviceMemory, gpu: f.gpuRenderer, timezone: f.timezone, locale: f.locale,
       }; })(),
     })),
-    pool: proxyPool.map((p) => ({
-      proxy: p,
+    pool: proxyPool.map((p, i) => ({
+      index: i,
       masked: maskProxy(p),
       usedBy: used.has(p) ? used.get(p).name : null,
       usedById: used.has(p) ? used.get(p).id : null,
@@ -147,6 +148,8 @@ function profileFor(account) {
 
 // 把指纹落到页面上：CDP 覆盖时区/语言/UA-CH + 注入脚本改 Canvas/WebGL/Audio 等。
 // WebRTC 强制只走代理 UDP，杜绝真实 IP 穿透泄漏（多账号连坐的头号元凶）。
+function chromeMajor() { return String(process.versions.chrome || '130').split('.')[0]; }
+const fpScriptIds = new Map();
 async function applyFingerprint(wc, account) {
   try { wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); } catch { /* 老版本忽略 */ }
   const profile = profileFor(account);
@@ -162,11 +165,11 @@ async function applyFingerprint(wc, account) {
       platform: 'Windows',
       userAgentMetadata: {
         brands: [
-          { brand: 'Chromium', version: '130' },
-          { brand: 'Google Chrome', version: '130' },
+          { brand: 'Chromium', version: chromeMajor() },
+          { brand: 'Google Chrome', version: chromeMajor() },
           { brand: 'Not?A_Brand', version: '99' },
         ],
-        fullVersion: '130.0.6723.92',
+        fullVersion: process.versions.chrome || chromeMajor() + '.0.0.0',
         platform: 'Windows',
         platformVersion: '15.0.0',
         architecture: 'x86',
@@ -175,7 +178,10 @@ async function applyFingerprint(wc, account) {
         bitness: '64',
       },
     });
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: buildFingerprintScript(profile) });
+    const oldId = fpScriptIds.get(wc.id);
+    if (oldId) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: oldId });
+    const added = await wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: buildFingerprintScript(profile) }).catch(() => null);
+    if (added && added.identifier) fpScriptIds.set(wc.id, added.identifier);
   } catch { /* CDP 不可用时页面仍可正常使用 */ }
 }
 
@@ -184,7 +190,9 @@ async function lookupGeo(account) {
   if (!account.proxy) return false;
   try {
     const sess = accountSession(account);
-    const res = await sess.fetch('https://ipwho.is/');
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10000);
+    const res = await sess.fetch('https://ipwho.is/', { signal: ctl.signal }).finally(() => clearTimeout(timer));
     const data = await res.json();
     if (!data.success) return false;
     const geo = { timezone: data.timezone && data.timezone.id, locale: localeForCountry(data.country_code), country: data.country_code, ip: data.ip };
@@ -246,6 +254,12 @@ function handleShortcut(event, input) {
     const idx = accounts.findIndex((a) => a.id === activeId);
     const step = input.shift ? -1 : 1;
     activate(accounts[(idx + step + accounts.length) % accounts.length].id);
+  } else if ((mod && input.key.toLowerCase() === 'b') || input.key === 'Escape') {
+    // 逃生通道：页面卡死/弹窗状态乱了也能回到侧边栏
+    event.preventDefault();
+    modalOpen = false;
+    layoutViews();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ui:escape');
   } else if (input.key === 'F5' || (mod && input.key.toLowerCase() === 'r')) {
     const view = views.get(activeId);
     if (view) { event.preventDefault(); view.webContents.reload(); }
@@ -274,6 +288,9 @@ function wireWebContents(wc, account) {
   wc.on('page-title-updated', update);
   wc.on('did-start-loading', update);
   wc.on('did-stop-loading', update);
+  wc.on('did-fail-load', (_e, code, desc, _url, isMain) => {
+    if (isMain && code !== -3) toast(`页面加载失败（${desc}），可点刷新或切其他账号，Ctrl+B 回侧边栏`);
+  });
   wc.on('render-process-gone', () => { if (!wc.isDestroyed()) wc.reload(); });
 
   wc.setWindowOpenHandler(({ url }) => {
@@ -318,7 +335,7 @@ function ensureView(account) {
     });
   }
   sess.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(['notifications', 'clipboard-sanitized-write'].includes(permission));
+    callback(permission === 'clipboard-sanitized-write');
   });
   if (!sess.__downloadWired) {
     sess.__downloadWired = true;
@@ -331,8 +348,13 @@ function ensureView(account) {
     });
   }
 
-  applyProxy(sess, account.proxy).catch((err) => toast(`代理设置失败（${account.name}）：${err.message}`));
-  view.webContents.loadURL(account.url).catch(() => {});
+  // 先等代理和指纹生效再加载，杜绝首屏直连漏真实 IP / 无指纹裸奔
+  (async () => {
+    try { await applyProxy(sess, account.proxy); }
+    catch (err) { toast(`代理设置失败（${account.name}）：${err.message}`); return; }
+    await applyFingerprint(view.webContents, account).catch(() => {});
+    if (!view.webContents.isDestroyed()) view.webContents.loadURL(account.url).catch(() => {});
+  })();
   return view;
 }
 
@@ -340,7 +362,7 @@ function layoutViews() {
   if (!mainWindow) return;
   const [w, h] = mainWindow.getContentSize();
   for (const [id, view] of views) {
-    const visible = id === activeId;
+    const visible = id === activeId && !modalOpen;
     view.setVisible(visible);
     if (visible) {
       view.setBounds({ x: sidebarWidth, y: TOOLBAR_HEIGHT, width: Math.max(0, w - sidebarWidth), height: Math.max(0, h - TOOLBAR_HEIGHT) });
@@ -375,8 +397,14 @@ function activate(id) {
   broadcast();
 }
 
+const testSessions = new Map(); // session -> proxyStr（测活临时 session 供账密）
 app.on('login', (event, webContents, _request, authInfo, callback) => {
-  if (!authInfo.isProxy) return;
+  if (!authInfo.isProxy || !webContents) return;
+  const testProxy = testSessions.get(webContents.session);
+  if (testProxy) {
+    const parsed = parseProxy(testProxy);
+    if (parsed && parsed.username) { event.preventDefault(); callback(parsed.username, parsed.password); return; }
+  }
   for (const account of accounts) {
     const view = views.get(account.id);
     const owned = (view && view.webContents.id === webContents.id)
@@ -408,6 +436,7 @@ async function testExitIp(sess, timeoutMs = 12000) {
 
 async function testOneProxy(proxyStr, timeoutMs = 9000) {
   const sess = session.fromPartition(`temp-proxy-test-${crypto.randomUUID()}`);
+  testSessions.set(sess, proxyStr);
   try {
     await applyProxy(sess, proxyStr);
     const r = await testExitIp(sess, timeoutMs);
@@ -415,7 +444,9 @@ async function testOneProxy(proxyStr, timeoutMs = 9000) {
   } catch {
     return { ok: false, checkedAt: Date.now() };
   } finally {
+    testSessions.delete(sess);
     await sess.clearStorageData().catch(() => {});
+    await sess.clearCache().catch(() => {});
   }
 }
 
@@ -464,6 +495,11 @@ function createAccount(input) {
 function registerIpc() {
   ipcMain.handle('accounts:list', () => publicState());
 
+  ipcMain.handle('accounts:getProxy', (_e, id) => {
+    const account = accounts.find((a) => a.id === id);
+    return account ? (account.proxy || '') : '';
+  });
+
   ipcMain.handle('accounts:create', (_e, input) => {
     const account = createAccount(input);
     saveState();
@@ -485,6 +521,7 @@ function registerIpc() {
     if (!account) throw new Error('账号不存在');
     const newProxy = input.proxy ? normalizeProxy(input.proxy) : '';
     const proxyChanged = newProxy !== (account.proxy || '');
+    if (input.url && !/^https?:\/\//i.test(String(input.url).trim())) throw new Error('网址必须以 http:// 或 https:// 开头');
     const urlChanged = input.url && input.url !== account.url;
     account.name = String(input.name || account.name).trim() || account.name;
     account.url = String(input.url || account.url).trim();
@@ -541,7 +578,7 @@ function registerIpc() {
     if (action === 'forward') (wc.navigationHistory ? wc.navigationHistory.goForward() : wc.goForward());
     if (action === 'reload') wc.reload();
     if (action === 'home') wc.loadURL(account.url).catch(() => {});
-    if (action === 'external') shell.openExternal(wc.getURL()).catch(() => {});
+    if (action === 'external' && /^https?:\/\//i.test(wc.getURL())) shell.openExternal(wc.getURL()).catch(() => {});
   });
 
   ipcMain.handle('accounts:clearData', async (_e, id) => {
@@ -603,9 +640,10 @@ function registerIpc() {
     return { added, duplicates: proxies.length - added, invalid, total: proxyPool.length, autoAssigned };
   });
 
-  ipcMain.handle('pool:remove', (_e, proxy) => {
-    proxyPool = proxyPool.filter((p) => p !== proxy);
-    poolStatus.delete(proxy);
+  ipcMain.handle('pool:remove', (_e, index) => {
+    const proxy = proxyPool[Number(index)];
+    if (proxy) poolStatus.delete(proxy);
+    proxyPool = proxyPool.filter((_p, i) => i !== Number(index));
     saveState();
     broadcast();
     return publicState();
@@ -735,6 +773,8 @@ function registerIpc() {
     let parsed;
     try { parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return { ok: false, error: '备份的 accounts.json 已损坏' }; }
     if (!Array.isArray(parsed.accounts)) return { ok: false, error: '备份格式不对' };
+    const badUrls = parsed.accounts.filter((a) => !/^https?:\/\//i.test(String(a.url || ''))).length;
+    if (badUrls) return { ok: false, error: `备份里有 ${badUrls} 个账号网址不合法（非 http/https），已拒绝恢复` };
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'warning', buttons: ['恢复并重启', '取消'], defaultId: 1, cancelId: 1,
       message: `恢复这份备份？里面有 ${parsed.accounts.length} 个账号。`,
@@ -764,7 +804,7 @@ function registerIpc() {
     return { ok: true };
   });
 
-  ipcMain.handle('app:checkUpdate', async () => {
+  async function fetchLatestRelease() {
     try {
       const res = await fetch('https://api.github.com/repos/zzw3675/multi-account-desk/releases/latest', {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MultiAccountDesk' },
@@ -789,18 +829,24 @@ function registerIpc() {
     } catch (e) {
       return { ok: false, error: '连不上 GitHub，检查网络或代理' };
     }
-  });
+  }
+  ipcMain.handle('app:checkUpdate', () => fetchLatestRelease());
 
   // 自动更新（Windows 绿色版）：下载 zip → 校验 SHA-256 → 解压暂存 →
   // 写更新脚本等本进程退出后覆盖程序文件（排除 data/）→ 自动重启。
   // 账号数据在 data/ 里，全程不动；代理分配也不受影响。
-  ipcMain.handle('app:downloadUpdate', async (_e, info) => {
+  ipcMain.handle('app:downloadUpdate', async () => {
     if (process.platform !== 'win32' || !app.isPackaged) {
       return { ok: false, error: '自动更新只支持 Windows 绿色版，已为你打开下载页' };
     }
-    if (!info || !/^https:\/\/github\.com\/zzw3675\/multi-account-desk\/releases\/download\//.test(info.assetUrl || '')) {
+    // 不信任渲染进程传参：主进程自己查最新版、自己比对版本、防降级
+    const info = await fetchLatestRelease();
+    if (!info.ok) return info;
+    if (!info.newer) return { ok: false, error: '已经是最新版' };
+    if (!/^https:\/\/github\.com\/zzw3675\/multi-account-desk\/releases\/download\//.test(info.assetUrl || '')) {
       return { ok: false, error: '更新包地址不合法' };
     }
+    if (!info.assetDigest) return { ok: false, error: '更新包缺少校验值，已放弃自动更新，请手动下载' };
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'info', buttons: ['下载并自动更新', '取消'], defaultId: 0, cancelId: 1,
       message: `更新到 v${info.latest}？`,
@@ -812,10 +858,8 @@ function registerIpc() {
       const res = await fetch(info.assetUrl, { headers: { 'User-Agent': 'MultiAccountDesk' } });
       if (!res.ok) return { ok: false, error: `下载失败，GitHub 返回 ${res.status}` };
       const buf = Buffer.from(await res.arrayBuffer());
-      if (info.assetDigest) {
-        const hash = crypto.createHash('sha256').update(buf).digest('hex');
-        if (hash !== info.assetDigest) return { ok: false, error: '更新包校验不通过，已放弃更新，当前版本不受影响' };
-      }
+      const hash = crypto.createHash('sha256').update(buf).digest('hex');
+      if (hash !== info.assetDigest) return { ok: false, error: '更新包校验不通过，已放弃更新，当前版本不受影响' };
       const appDir = path.dirname(app.getPath('exe'));
       const staging = path.join(appDir, '.update-staging');
       fs.rmSync(staging, { recursive: true, force: true });
@@ -863,6 +907,14 @@ function registerIpc() {
     return publicState();
   });
 
+  ipcMain.handle('settings:setTheme', (_e, value) => {
+    settings.theme = ['violet', 'ocean', 'mint', 'sunset', 'graphite', 'cream'].includes(value) ? value : 'violet';
+    saveState();
+    broadcast();
+    return publicState();
+  });
+
+  ipcMain.on('layout:modal', (_e, open) => { modalOpen = !!open; layoutViews(); });
   ipcMain.on('layout:sidebar', (_e, width) => {
     sidebarWidth = Math.max(0, Math.min(480, Number(width) || 0));
     layoutViews();

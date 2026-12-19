@@ -23,6 +23,7 @@
         <button id="restoreBtn" class="grow" title="从备份恢复，恢复后自动重启">恢复</button>
         <button id="updateBtn" class="grow" title="检查 GitHub 上的新版本">检查更新</button>
       </div>
+      <div id="themeBar"><span class="tlabel">色系</span></div>
       <div class="hint">Ctrl/Cmd + 1~9 切号 · Ctrl+Tab 轮换<br>拖拽账号可排序</div>
     </footer>
   </aside>
@@ -154,5 +155,14 @@
 
   <div id="toast" hidden></div>
   <script src="app.js"></script>
+  <div id="confirmMask" hidden>
+    <div class="modal confirm-modal">
+      <p id="confirmText"></p>
+      <div class="row end">
+        <button id="confirmCancel">取消</button>
+        <button id="confirmOk" class="primary">确定</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

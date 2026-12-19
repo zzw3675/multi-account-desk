@@ -9,6 +9,27 @@ let editingId = null;
 let toastTimer = null;
 let activeTag = null;
 let density = 'comfort';
+let theme = 'violet';
+const THEMES = [
+  ['violet', '紫粉', 'linear-gradient(135deg,#8b7cf6,#e879c6)'],
+  ['ocean', '深海蓝', 'linear-gradient(135deg,#3e9be9,#38d6c4)'],
+  ['mint', '薄荷绿', 'linear-gradient(135deg,#34c98e,#a8d94e)'],
+  ['sunset', '暖橙', 'linear-gradient(135deg,#f07f4f,#f2b04e)'],
+  ['graphite', '石墨灰', 'linear-gradient(135deg,#8f9bb0,#c7cedb)'],
+  ['cream', '奶油浅色', 'linear-gradient(135deg,#f7efe2,#e08a4c)'],
+];
+function renderThemeBar() {
+  const bar = $('themeBar');
+  bar.querySelectorAll('.theme-dot').forEach((e) => e.remove());
+  for (const [key, label, bg] of THEMES) {
+    const b = document.createElement('button');
+    b.className = 'theme-dot' + (key === theme ? ' on' : '');
+    b.title = label;
+    b.style.background = bg;
+    b.onclick = async () => { applyData(await window.api.setTheme(key)); toast('色系：' + label); };
+    bar.append(b);
+  }
+}
 
 function toast(msg) {
   const el = $('toast');
@@ -83,8 +104,8 @@ function render() {
       }
 
       const badge = document.createElement('span');
-      badge.className = 'badge' + (a.proxy ? ' proxy' : '');
-      badge.textContent = a.proxy ? '代理' : '直连';
+      badge.className = 'badge' + (a.hasProxy ? ' proxy' : '');
+      badge.textContent = a.hasProxy ? '代理' : '直连';
       badge.title = a.proxyMasked || '未绑定代理';
 
       const ops = document.createElement('div');
@@ -92,16 +113,6 @@ function render() {
       const edit = document.createElement('button');
       edit.textContent = '编辑';
       edit.onclick = (e) => { e.stopPropagation(); openForm(a); };
-      const clear = document.createElement('button');
-      clear.textContent = '清登录';
-      clear.title = '清除该账号全部登录态与缓存';
-      clear.onclick = async (e) => {
-        e.stopPropagation();
-        if (confirm(`清除「${a.name}」的登录态？下次需要重新登录。`)) {
-          await window.api.clearData(a.id);
-          toast('已清除登录态');
-        }
-      };
       const swap = document.createElement('button');
       swap.textContent = '换IP';
       swap.title = '从代理池换一条空闲代理';
@@ -117,13 +128,13 @@ function render() {
       del.textContent = '删除';
       del.onclick = async (e) => {
         e.stopPropagation();
-        if (confirm(`删除账号「${a.name}」？其登录态和缓存会一并清除。`)) {
+        if (await askConfirm(`删除账号「${a.name}」？其登录态和缓存会一并清除。`)) {
           const data = await window.api.remove(a.id);
           applyData(data);
           toast('已删除');
         }
       };
-      ops.append(swap, edit, clear, del);
+      ops.append(swap, edit, del);
       row.append(avatar, meta, badge, ops);
       row.onclick = () => window.api.activate(a.id);
 
@@ -189,8 +200,11 @@ function applyData(data) {
   if (data.settings) {
     autoAssign = !!data.settings.autoAssign;
     density = data.settings.density || 'comfort';
-    document.body.className = document.body.className.replace(/density-\w+/g, '').trim();
+    document.body.className = document.body.className.replace(/density-\w+/g, '').replace(/theme-\w+/g, '').trim();
     document.body.classList.add('density-' + density);
+    theme = data.settings.theme || 'violet';
+    document.body.classList.add('theme-' + theme);
+    renderThemeBar();
     const labels = { compact: '密度·紧凑', comfort: '密度·舒适', roomy: '密度·宽松' };
     $('densityBtn').textContent = labels[density] || '密度';
   }
@@ -223,11 +237,33 @@ function renderPool() {
     else { st.className = 'st-fail'; st.textContent = '不通'; }
     const del = document.createElement('button');
     del.textContent = '删';
-    del.onclick = async () => applyData(await window.api.poolRemove(item.proxy));
+    del.onclick = async () => applyData(await window.api.poolRemove(item.index));
     row.append(addr, who, st, del);
     list.appendChild(row);
   }
 }
+
+// ---------- 弹窗（打开时藏原生网页视图，防被盖住） ----------
+function setMask(id, open) {
+  $(id).hidden = !open;
+  const anyOpen = ['modalMask', 'poolMask', 'confirmMask'].some((m) => !$(m).hidden);
+  window.api.setModalOpen(anyOpen);
+}
+let confirmResolve = null;
+function askConfirm(text) {
+  $('confirmText').textContent = text;
+  setMask('confirmMask', true);
+  $('confirmOk').focus();
+  return new Promise((r) => { confirmResolve = r; });
+}
+$('confirmOk').addEventListener('click', () => { setMask('confirmMask', false); confirmResolve && confirmResolve(true); });
+$('confirmCancel').addEventListener('click', () => { setMask('confirmMask', false); confirmResolve && confirmResolve(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('confirmMask').hidden) $('confirmCancel').click();
+  else if (!$('modalMask').hidden) closeForm();
+  else if (!$('poolMask').hidden) setMask('poolMask', false);
+});
 
 // ---------- 表单 ----------
 
@@ -236,7 +272,8 @@ function openForm(account) {
   $('formTitle').textContent = account ? '编辑账号' : '新增账号';
   $('fName').value = account ? account.name : '';
   $('fUrl').value = account ? account.url : $('fPreset').value === 'custom' ? '' : $('fPreset').value;
-  $('fProxy').value = account ? account.proxy : '';
+  $('fProxy').value = '';
+  if (account) window.api.getProxy(account.id).then((v) => { if (editingId === account.id) $('fProxy').value = v || ''; });
   $('fColor').value = account ? (account.color || '#4f7cff') : '#4f7cff';
   $('fTags').value = account ? (account.tags || []).join(', ') : '';
   $('fNote').value = account ? (account.note || '') : '';
@@ -253,12 +290,12 @@ function openForm(account) {
   $('formError').hidden = true;
   const presetValues = [...$('fPreset').options].map((o) => o.value);
   $('fPreset').value = account && presetValues.includes(account.url) ? account.url : (account ? 'custom' : $('fPreset').value);
-  $('modalMask').hidden = false;
+  setMask('modalMask', true);
   $('fName').focus();
 }
 
 function closeForm() {
-  $('modalMask').hidden = true;
+  setMask('modalMask', false);
   editingId = null;
 }
 
@@ -307,12 +344,11 @@ $('accountForm').addEventListener('submit', async (e) => {
 $('cancelBtn').addEventListener('click', closeForm);
 $('regenFpBtn').addEventListener('click', async () => {
   if (!editingId) return;
-  if (!confirm('重新生成该账号指纹？相当于换一台新设备登录，页面会刷新。')) return;
+  if (!(await askConfirm('重新生成该账号指纹？相当于换一台新设备登录，页面会刷新。'))) return;
   applyData(await window.api.regenFingerprint(editingId));
   toast('指纹已重新生成');
   closeForm();
 });
-$('modalMask').addEventListener('click', (e) => { if (e.target === $('modalMask')) closeForm(); });
 $('addBtn').addEventListener('click', () => openForm(null));
 $('emptyAdd').addEventListener('click', () => openForm(null));
 $('search').addEventListener('input', render);
@@ -346,9 +382,8 @@ $('toggleSidebar').addEventListener('click', () => {
 
 // ---------- 代理池面板 ----------
 
-$('poolBtn').addEventListener('click', () => { $('poolMask').hidden = false; renderPool(); $('poolText').focus(); });
-$('poolClose').addEventListener('click', () => { $('poolMask').hidden = true; });
-$('poolMask').addEventListener('click', (e) => { if (e.target === $('poolMask')) $('poolMask').hidden = true; });
+$('poolBtn').addEventListener('click', () => { setMask('poolMask', true); renderPool(); $('poolText').focus(); });
+$('poolClose').addEventListener('click', () => setMask('poolMask', false));
 
 $('poolImportBtn').addEventListener('click', async () => {
   const text = $('poolText').value;
@@ -382,7 +417,7 @@ $('poolAssignBtn').addEventListener('click', async () => {
 });
 
 $('poolReassignBtn').addEventListener('click', async () => {
-  if (!confirm('全部账号重新分配代理？已登录的页面会刷新，登录态不受影响。')) return;
+  if (!(await askConfirm('全部账号重新分配代理？已登录的页面会刷新，登录态不受影响。'))) return;
   const r = await window.api.poolAssign('all');
   applyData(r);
   toast(`重新分配完成，${r.assigned} 个账号换了代理`);
@@ -403,7 +438,7 @@ $('batchCreateBtn').addEventListener('click', async () => {
   try {
     const r = await window.api.createBatch({ url: $('bPreset').value, count });
     applyData(r);
-    $('poolMask').hidden = true;
+    setMask('poolMask', false);
     toast(`已创建 ${r.created} 个账号，${r.withProxy} 个自动分配了代理`);
   } catch (err) { toast(cleanErr(err)); }
 });
@@ -457,3 +492,10 @@ $('updateBtn').addEventListener('click', async () => {
 window.api.onUpdated(applyData);
 window.api.onToast(toast);
 window.api.list().then(applyData);
+
+window.api.onEscape && window.api.onEscape(() => {
+  document.body.classList.remove('collapsed');
+  window.api.setSidebarWidth(288);
+  ['modalMask', 'poolMask', 'confirmMask'].forEach((m) => { $(m).hidden = true; });
+  window.api.setModalOpen(false);
+});

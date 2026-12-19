@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   list: () => ipcRenderer.invoke('accounts:list'),
+  getProxy: (id) => ipcRenderer.invoke('accounts:getProxy', id),
   create: (input) => ipcRenderer.invoke('accounts:create', input),
   createBatch: (input) => ipcRenderer.invoke('accounts:createBatch', input),
   update: (id, input) => ipcRenderer.invoke('accounts:update', id, input),
@@ -23,6 +24,8 @@ contextBridge.exposeInMainWorld('api', {
   regenFingerprint: (id) => ipcRenderer.invoke('accounts:regenFingerprint', id),
   setAutoAssign: (v) => ipcRenderer.invoke('settings:setAutoAssign', v),
   setDensity: (v) => ipcRenderer.invoke('settings:setDensity', v),
+  setModalOpen: (v) => ipcRenderer.send('layout:modal', v),
+  setTheme: (v) => ipcRenderer.invoke('settings:setTheme', v),
   backup: () => ipcRenderer.invoke('data:backup'),
   restore: () => ipcRenderer.invoke('data:restore'),
   checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
@@ -30,5 +33,6 @@ contextBridge.exposeInMainWorld('api', {
   openRelease: (url) => ipcRenderer.invoke('app:openRelease', url),
   setSidebarWidth: (w) => ipcRenderer.send('layout:sidebar', w),
   onUpdated: (fn) => ipcRenderer.on('accounts:updated', (_e, data) => fn(data)),
+  onEscape: (cb) => ipcRenderer.on('ui:escape', () => cb()),
   onToast: (fn) => ipcRenderer.on('toast', (_e, msg) => fn(msg)),
 });
