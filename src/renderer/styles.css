@@ -266,3 +266,5 @@ body.theme-cream select option { background: #fffaf2; color: #3d342a; }
 .progress-track { height: 12px; border-radius: 99px; background: rgba(255,255,255,.12); overflow: hidden; }
 #updateBar { height: 100%; width: 0%; border-radius: 99px;
   background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .25s ease; }
+
+.flex1{flex:1}.w90{width:90px}.mt0{margin:0 0 12px}.pct{text-align:right;margin:8px 0 0}

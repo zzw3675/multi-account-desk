@@ -82,7 +82,7 @@
         <input id="fNote" placeholder="如：抖音带货号，每天发 3 条">
       </label>
       <div class="row">
-        <label style="flex:1">额度状态
+        <label class="flex1">额度状态
           <select id="fQuota">
             <option value="">未备注</option>
             <option value="ok">额度充足</option>
@@ -90,7 +90,7 @@
             <option value="empty">额度用完</option>
           </select>
         </label>
-        <label style="flex:1">额度刷新时间
+        <label class="flex1">额度刷新时间
           <input id="fQuotaReset" placeholder="如：每天 08:00 / 12-25">
         </label>
       </div>
@@ -146,7 +146,7 @@
           <option value="https://www.doubao.com">豆包</option>
           <option value="https://grok.com">Grok</option>
         </select>
-        <input id="bCount" type="number" min="1" max="100" value="5" style="width:90px">
+        <input id="bCount" type="number" min="1" max="100" value="5" class="w90">
         <span class="muted">个</span>
         <button id="batchCreateBtn" class="primary">批量创建</button>
       </div>
@@ -154,7 +154,6 @@
   </div>
 
   <div id="toast" hidden></div>
-  <script src="app.js"></script>
   <div id="confirmMask" hidden>
     <div class="modal confirm-modal">
       <p id="confirmText"></p>
@@ -166,11 +165,12 @@
   </div>
   <div id="updateMask" hidden>
     <div class="modal confirm-modal">
-      <h3 style="margin:0 0 12px">软件更新</h3>
+      <h3 class="mt0">软件更新</h3>
       <p id="updatePhase">准备中…</p>
       <div class="progress-track"><div id="updateBar"></div></div>
-      <p id="updatePct" style="text-align:right;margin:8px 0 0">0%</p>
+      <p id="updatePct" class="pct">0%</p>
     </div>
   </div>
+  <script src="app.js"></script>
 </body>
 </html>
