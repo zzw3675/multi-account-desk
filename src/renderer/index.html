@@ -12,10 +12,17 @@
       <div class="brand">Multi-Account Desk</div>
       <button id="addBtn" class="primary" title="新增账号">+ 新增</button>
     </header>
-    <input id="search" type="search" placeholder="搜索账号…">
+    <input id="search" type="search" placeholder="搜索账号 / 标签 / 备注…">
+    <div id="tagBar" hidden></div>
     <nav id="accountList"></nav>
     <footer>
       <button id="poolBtn" class="wide">代理池 <span id="poolCount" class="badge"></span></button>
+      <div class="row">
+        <button id="densityBtn" class="grow" title="切换侧边栏信息密度：紧凑/舒适/宽松">密度</button>
+        <button id="backupBtn" class="grow" title="备份全部账号数据（登录态+代理+指纹）">备份</button>
+        <button id="restoreBtn" class="grow" title="从备份恢复，恢复后自动重启">恢复</button>
+        <button id="updateBtn" class="grow" title="检查 GitHub 上的新版本">检查更新</button>
+      </div>
       <div class="hint">Ctrl/Cmd + 1~9 切号 · Ctrl+Tab 轮换<br>拖拽账号可排序</div>
     </footer>
   </aside>
@@ -46,6 +53,7 @@
       </label>
       <label>平台
         <select id="fPreset">
+          <option value="https://hark.com">Hark Pro</option>
           <option value="https://muse.ai">Muse · Meta</option>
           <option value="https://chatgpt.com">ChatGPT</option>
           <option value="https://claude.ai">Claude</option>
@@ -65,6 +73,25 @@
       <div class="row">
         <button type="button" id="testProxyBtn">测这条代理</button>
         <span id="proxyResult" class="muted"></span>
+      </div>
+      <label>标签（逗号分隔，如：抖音, 养号, 主力）
+        <input id="fTags" placeholder="抖音, 养号">
+      </label>
+      <label>备注（这个号在做什么，手工记）
+        <input id="fNote" placeholder="如：抖音带货号，每天发 3 条">
+      </label>
+      <div class="row">
+        <label style="flex:1">额度状态
+          <select id="fQuota">
+            <option value="">未备注</option>
+            <option value="ok">额度充足</option>
+            <option value="low">额度紧张</option>
+            <option value="empty">额度用完</option>
+          </select>
+        </label>
+        <label style="flex:1">额度刷新时间
+          <input id="fQuotaReset" placeholder="如：每天 08:00 / 12-25">
+        </label>
       </div>
       <label>标记颜色
         <input id="fColor" type="color" value="#4f7cff">
@@ -109,6 +136,7 @@
       <p class="muted">一次建多个同平台账号，自动命名、自动一人一条代理。建好后逐个点进去登录即可。</p>
       <div class="row wrap">
         <select id="bPreset">
+          <option value="https://hark.com">Hark Pro</option>
           <option value="https://muse.ai">Muse · Meta</option>
           <option value="https://chatgpt.com">ChatGPT</option>
           <option value="https://claude.ai">Claude</option>

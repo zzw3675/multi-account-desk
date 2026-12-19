@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, safeStorage, dialog } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -71,7 +71,7 @@ function saveState() {
     activeId,
     settings,
     accounts: accounts.map((a) => ({
-      id: a.id, name: a.name, url: a.url, color: a.color, createdAt: a.createdAt,
+      id: a.id, name: a.name, url: a.url, color: a.color, note: a.note || '', tags: a.tags || [], quota: a.quota || '', quotaReset: a.quotaReset || '', createdAt: a.createdAt,
       fingerprintSeed: a.fingerprintSeed, geo: a.geo || null,
       proxyEnc: encryptText(a.proxy || ''),
     })),
@@ -110,9 +110,9 @@ function publicState() {
   const used = usedProxyMap();
   return {
     activeId,
-    settings: { autoAssign: settings.autoAssign },
+    settings: { autoAssign: settings.autoAssign, density: settings.density || 'comfort' },
     accounts: accounts.map((a) => ({
-      id: a.id, name: a.name, url: a.url, color: a.color,
+      id: a.id, name: a.name, url: a.url, color: a.color, note: a.note || '', tags: a.tags || [], quota: a.quota || '', quotaReset: a.quotaReset || '',
       proxy: a.proxy || '', proxyMasked: a.proxy ? maskProxy(a.proxy) : '',
       state: viewState.get(a.id) || null,
       fingerprint: (() => { const f = profileFor(a); return {
@@ -447,6 +447,9 @@ function createAccount(input) {
   }
   const account = {
     id: crypto.randomUUID(),
+    note: String(input.note || '').trim(),
+    tags: Array.isArray(input.tags) ? input.tags : [],
+    quota: String(input.quota || ''), quotaReset: String(input.quotaReset || '').trim(),
     name: String(input.name || '').trim() || autoName(url),
     url, proxy,
     color: input.color || '#4f7cff',
@@ -486,6 +489,10 @@ function registerIpc() {
     account.name = String(input.name || account.name).trim() || account.name;
     account.url = String(input.url || account.url).trim();
     if (input.color) account.color = input.color;
+    if (input.note !== undefined) account.note = String(input.note).trim();
+    if (input.tags !== undefined) account.tags = Array.isArray(input.tags) ? input.tags.slice(0, 12) : [];
+    if (input.quota !== undefined) account.quota = String(input.quota);
+    if (input.quotaReset !== undefined) account.quotaReset = String(input.quotaReset).trim();
     if (proxyChanged) await setAccountProxy(account, newProxy);
     saveState();
     if (views.has(id) && urlChanged && !proxyChanged) views.get(id).webContents.loadURL(account.url).catch(() => {});
@@ -692,10 +699,197 @@ function registerIpc() {
     return publicState();
   });
 
+
+  ipcMain.handle('data:backup', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择备份存放位置（会在里面新建一个备份文件夹）',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return { ok: false, cancelled: true };
+    saveState();
+    await flushAllSessions();
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const dest = path.join(picked.filePaths[0], `MultiAccountDesk-backup-${stamp}`);
+    const userData = app.getPath('userData');
+    fs.mkdirSync(dest, { recursive: true });
+    fs.copyFileSync(storePath(), path.join(dest, 'accounts.json'));
+    const partitions = path.join(userData, 'Partitions');
+    if (fs.existsSync(partitions)) copyDir(partitions, path.join(dest, 'Partitions'));
+    fs.writeFileSync(path.join(dest, 'backup-info.json'), JSON.stringify({
+      app: 'Multi-Account Desk', version: app.getVersion(), createdAt: new Date().toISOString(),
+      accounts: accounts.length,
+      note: '含全部账号登录态与代理（代理账密经本机 DPAPI 加密，换电脑需重填）。恢复：软件里点「恢复」选这个文件夹。',
+    }, null, 2));
+    return { ok: true, dest, accounts: accounts.length };
+  });
+
+  ipcMain.handle('data:restore', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择备份文件夹（MultiAccountDesk-backup-…）',
+      properties: ['openDirectory'],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return { ok: false, cancelled: true };
+    const src = picked.filePaths[0];
+    const stateFile = path.join(src, 'accounts.json');
+    if (!fs.existsSync(stateFile)) return { ok: false, error: '这个文件夹里没有 accounts.json，不是有效的备份' };
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return { ok: false, error: '备份的 accounts.json 已损坏' }; }
+    if (!Array.isArray(parsed.accounts)) return { ok: false, error: '备份格式不对' };
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', buttons: ['恢复并重启', '取消'], defaultId: 1, cancelId: 1,
+      message: `恢复这份备份？里面有 ${parsed.accounts.length} 个账号。`,
+      detail: '当前账号数据会被备份覆盖（恢复前会自动另存一份当前数据到 data-before-restore 文件夹）。恢复后软件自动重启。',
+    });
+    if (confirm.response !== 0) return { ok: false, cancelled: true };
+    const userData = app.getPath('userData');
+    // 当前数据留底
+    try {
+      const keep = path.join(path.dirname(userData), 'data-before-restore');
+      fs.mkdirSync(keep, { recursive: true });
+      if (fs.existsSync(storePath())) fs.copyFileSync(storePath(), path.join(keep, 'accounts.json'));
+      const cur = path.join(userData, 'Partitions');
+      if (fs.existsSync(cur)) copyDir(cur, path.join(keep, 'Partitions'));
+    } catch { /* 留底失败不阻断恢复 */ }
+    for (const view of views.values()) { try { view.webContents.close(); } catch { /* ignore */ } }
+    views.clear();
+    fs.copyFileSync(stateFile, storePath());
+    const srcParts = path.join(src, 'Partitions');
+    const dstParts = path.join(userData, 'Partitions');
+    if (fs.existsSync(srcParts)) {
+      fs.rmSync(dstParts, { recursive: true, force: true });
+      copyDir(srcParts, dstParts);
+    }
+    app.relaunch();
+    app.exit(0);
+    return { ok: true };
+  });
+
+  ipcMain.handle('app:checkUpdate', async () => {
+    try {
+      const res = await fetch('https://api.github.com/repos/zzw3675/multi-account-desk/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MultiAccountDesk' },
+      });
+      if (!res.ok) return { ok: false, error: `GitHub 返回 ${res.status}` };
+      const rel = await res.json();
+      const latest = String(rel.tag_name || '').replace(/^v/, '');
+      const current = app.getVersion();
+      const cmp = (a, b) => {
+        const pa = a.split('.').map(Number); const pb = b.split('.').map(Number);
+        for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0); }
+        return 0;
+      };
+      const zip = (rel.assets || []).find((a) => a.name === 'MultiAccountDesk-portable.zip');
+      return {
+        ok: true, current, latest, newer: !!latest && cmp(latest, current) > 0,
+        url: rel.html_url,
+        assetUrl: zip ? zip.browser_download_url : null,
+        assetDigest: zip ? String(zip.digest || '').replace(/^sha256:/, '') : null,
+        assetSize: zip ? zip.size : null,
+      };
+    } catch (e) {
+      return { ok: false, error: '连不上 GitHub，检查网络或代理' };
+    }
+  });
+
+  // 自动更新（Windows 绿色版）：下载 zip → 校验 SHA-256 → 解压暂存 →
+  // 写更新脚本等本进程退出后覆盖程序文件（排除 data/）→ 自动重启。
+  // 账号数据在 data/ 里，全程不动；代理分配也不受影响。
+  ipcMain.handle('app:downloadUpdate', async (_e, info) => {
+    if (process.platform !== 'win32' || !app.isPackaged) {
+      return { ok: false, error: '自动更新只支持 Windows 绿色版，已为你打开下载页' };
+    }
+    if (!info || !/^https:\/\/github\.com\/zzw3675\/multi-account-desk\/releases\/download\//.test(info.assetUrl || '')) {
+      return { ok: false, error: '更新包地址不合法' };
+    }
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'info', buttons: ['下载并自动更新', '取消'], defaultId: 0, cancelId: 1,
+      message: `更新到 v${info.latest}？`,
+      detail: '会自动下载、校验、替换程序文件并重启。账号数据（data 文件夹）原样保留，不用重新登录，代理也不会变。',
+    });
+    if (confirm.response !== 0) return { ok: false, cancelled: true };
+    try {
+      toast(`正在下载 v${info.latest}…`);
+      const res = await fetch(info.assetUrl, { headers: { 'User-Agent': 'MultiAccountDesk' } });
+      if (!res.ok) return { ok: false, error: `下载失败，GitHub 返回 ${res.status}` };
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (info.assetDigest) {
+        const hash = crypto.createHash('sha256').update(buf).digest('hex');
+        if (hash !== info.assetDigest) return { ok: false, error: '更新包校验不通过，已放弃更新，当前版本不受影响' };
+      }
+      const appDir = path.dirname(app.getPath('exe'));
+      const staging = path.join(appDir, '.update-staging');
+      fs.rmSync(staging, { recursive: true, force: true });
+      fs.mkdirSync(staging, { recursive: true });
+      const zipPath = path.join(staging, 'update.zip');
+      fs.writeFileSync(zipPath, buf);
+      toast('下载完成，正在解压…');
+      const { execFileSync } = require('node:child_process');
+      execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${staging.replace(/'/g, "''")}' -Force`],
+        { timeout: 180000 });
+      const inner = path.join(staging, 'MultiAccountDesk-portable');
+      const srcDir = fs.existsSync(inner) ? inner : staging;
+      const bat = path.join(staging, 'apply-update.bat');
+      fs.writeFileSync(bat, [
+        '@echo off',
+        'chcp 65001 >nul',
+        `set "SRC=${srcDir}"`,
+        `set "DST=${appDir}"`,
+        ':wait',
+        `tasklist /FI "PID eq ${process.pid}" 2>nul | find "${process.pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)`,
+        'robocopy "%SRC%" "%DST%" /E /XD data .update-staging /NFL /NDL /NJH /NJS >nul',
+        'start "" "%DST%\\MultiAccountDesk.exe"',
+        'rmdir /s /q "%DST%\\.update-staging"',
+      ].join('\r\n'));
+      const { spawn } = require('node:child_process');
+      spawn('cmd.exe', ['/c', bat], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      toast('更新已准备好，软件将重启…');
+      setTimeout(() => app.exit(0), 600);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: '更新失败：' + (e && e.message ? e.message : e) + '。当前版本不受影响，可手动下载。' };
+    }
+  });
+
+  ipcMain.handle('app:openRelease', async (_e, url) => {
+    if (/^https:\/\/github\.com\/zzw3675\/multi-account-desk\//.test(url || '')) await shell.openExternal(url);
+    return { ok: true };
+  });
+
+  ipcMain.handle('settings:setDensity', (_e, value) => {
+    settings.density = ['compact', 'comfort', 'roomy'].includes(value) ? value : 'comfort';
+    saveState();
+    broadcast();
+    return publicState();
+  });
+
   ipcMain.on('layout:sidebar', (_e, width) => {
     sidebarWidth = Math.max(0, Math.min(480, Number(width) || 0));
     layoutViews();
   });
+}
+
+
+// ---------- 备份 / 恢复 / 检查更新 ----------
+const BACKUP_SKIP = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'ShaderCache', 'blob_storage', 'Crashpad']);
+function copyDir(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (BACKUP_SKIP.has(entry.name)) continue;
+    const s = path.join(src, entry.name);
+    const d = path.join(dst, entry.name);
+    if (entry.isDirectory()) copyDir(s, d);
+    else if (entry.isFile()) { try { fs.copyFileSync(s, d); } catch { /* 占用中的文件跳过 */ } }
+  }
+}
+async function flushAllSessions() {
+  for (const a of accounts) {
+    try {
+      const sess = session.fromPartition(`persist:account-${a.id}`);
+      sess.flushStorageData();
+      await sess.cookies.flushStore();
+    } catch { /* ignore */ }
+  }
 }
 
 function createWindow() {

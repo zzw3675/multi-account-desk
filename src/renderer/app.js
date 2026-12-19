@@ -7,6 +7,8 @@ let autoAssign = true;
 let activeId = null;
 let editingId = null;
 let toastTimer = null;
+let activeTag = null;
+let density = 'comfort';
 
 function toast(msg) {
   const el = $('toast');
@@ -29,8 +31,12 @@ function render() {
   const list = $('accountList');
   list.innerHTML = '';
 
+  renderTagBar();
   accounts
-    .filter((a) => !keyword || a.name.toLowerCase().includes(keyword) || hostOf(a.url).includes(keyword))
+    .filter((a) => !activeTag || (a.tags || []).includes(activeTag))
+    .filter((a) => !keyword || a.name.toLowerCase().includes(keyword) || hostOf(a.url).includes(keyword)
+      || (a.tags || []).some((t) => t.toLowerCase().includes(keyword))
+      || (a.note || '').toLowerCase().includes(keyword))
     .forEach((a) => {
       const row = document.createElement('div');
       row.className = 'account' + (a.id === activeId ? ' active' : '');
@@ -53,6 +59,28 @@ function render() {
       const tz = a.fingerprint ? ` · ${a.fingerprint.timezone}` : '';
       sub.textContent = `${hostOf(a.url)}${ip}${tz}`;
       meta.append(name, sub);
+      if (a.note || a.quota || a.quotaReset) {
+        const noteLine = document.createElement('div');
+        noteLine.className = 'note-line';
+        const quotaText = { ok: '额度充足', low: '额度紧张', empty: '额度用完' }[a.quota] || '';
+        const parts = [quotaText, a.quotaReset ? `刷新 ${a.quotaReset}` : '', a.note || ''].filter(Boolean);
+        noteLine.textContent = parts.join(' · ');
+        if (a.quota) noteLine.classList.add('quota-' + a.quota);
+        noteLine.title = noteLine.textContent;
+        meta.append(noteLine);
+      }
+      if ((a.tags || []).length) {
+        const tagLine = document.createElement('div');
+        tagLine.className = 'tag-line';
+        for (const t of a.tags) {
+          const chip = document.createElement('span');
+          chip.className = 'tag-chip' + (t === activeTag ? ' on' : '');
+          chip.textContent = t;
+          chip.onclick = (e) => { e.stopPropagation(); activeTag = activeTag === t ? null : t; render(); };
+          tagLine.append(chip);
+        }
+        meta.append(tagLine);
+      }
 
       const badge = document.createElement('span');
       badge.className = 'badge' + (a.proxy ? ' proxy' : '');
@@ -134,10 +162,38 @@ function render() {
   }
 }
 
+function renderTagBar() {
+  const bar = $('tagBar');
+  const counts = new Map();
+  for (const a of accounts) for (const t of (a.tags || [])) counts.set(t, (counts.get(t) || 0) + 1);
+  bar.innerHTML = '';
+  bar.hidden = counts.size === 0;
+  if (!counts.size) { activeTag = null; return; }
+  const all = document.createElement('button');
+  all.className = 'tag-filter' + (!activeTag ? ' on' : '');
+  all.textContent = `全部 ${accounts.length}`;
+  all.onclick = () => { activeTag = null; render(); };
+  bar.append(all);
+  for (const [t, n] of [...counts.entries()].sort((x, y) => y[1] - x[1])) {
+    const b = document.createElement('button');
+    b.className = 'tag-filter' + (t === activeTag ? ' on' : '');
+    b.textContent = `${t} ${n}`;
+    b.onclick = () => { activeTag = activeTag === t ? null : t; render(); };
+    bar.append(b);
+  }
+}
+
 function applyData(data) {
   if (data.accounts) accounts = data.accounts;
   if (data.pool) pool = data.pool;
-  if (data.settings) autoAssign = !!data.settings.autoAssign;
+  if (data.settings) {
+    autoAssign = !!data.settings.autoAssign;
+    density = data.settings.density || 'comfort';
+    document.body.className = document.body.className.replace(/density-\w+/g, '').trim();
+    document.body.classList.add('density-' + density);
+    const labels = { compact: '密度·紧凑', comfort: '密度·舒适', roomy: '密度·宽松' };
+    $('densityBtn').textContent = labels[density] || '密度';
+  }
   if ('activeId' in data) activeId = data.activeId || null;
   render();
   renderPool();
@@ -182,6 +238,10 @@ function openForm(account) {
   $('fUrl').value = account ? account.url : $('fPreset').value === 'custom' ? '' : $('fPreset').value;
   $('fProxy').value = account ? account.proxy : '';
   $('fColor').value = account ? (account.color || '#4f7cff') : '#4f7cff';
+  $('fTags').value = account ? (account.tags || []).join(', ') : '';
+  $('fNote').value = account ? (account.note || '') : '';
+  $('fQuota').value = account ? (account.quota || '') : '';
+  $('fQuotaReset').value = account ? (account.quotaReset || '') : '';
   $('proxyResult').textContent = '';
   const fp = account && account.fingerprint;
   $('fpBox').hidden = !fp;
@@ -225,6 +285,10 @@ $('accountForm').addEventListener('submit', async (e) => {
     url: $('fUrl').value.trim(),
     proxy: $('fProxy').value.trim(),
     color: $('fColor').value,
+    tags: $('fTags').value.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+    note: $('fNote').value.trim(),
+    quota: $('fQuota').value,
+    quotaReset: $('fQuotaReset').value.trim(),
   };
   try {
     const data = editingId
@@ -352,6 +416,42 @@ document.addEventListener('keydown', (e) => {
     $('search').focus();
     $('search').select();
   }
+});
+
+
+$('densityBtn').addEventListener('click', async () => {
+  const order = ['compact', 'comfort', 'roomy'];
+  const next = order[(order.indexOf(density) + 1) % order.length];
+  applyData(await window.api.setDensity(next));
+  toast('侧边栏密度：' + { compact: '紧凑', comfort: '舒适', roomy: '宽松' }[next]);
+});
+$('backupBtn').addEventListener('click', async () => {
+  try {
+    const r = await window.api.backup();
+    if (r.ok) toast(`已备份 ${r.accounts} 个账号到 ${r.dest}`);
+  } catch (err) { toast('备份失败：' + cleanErr(err)); }
+});
+$('restoreBtn').addEventListener('click', async () => {
+  try {
+    const r = await window.api.restore();
+    if (r && !r.ok && r.error) toast(r.error);
+  } catch (err) { toast('恢复失败：' + cleanErr(err)); }
+});
+$('updateBtn').addEventListener('click', async () => {
+  toast('正在检查更新…');
+  try {
+    const r = await window.api.checkUpdate();
+    if (!r.ok) { toast('检查更新失败：' + r.error); return; }
+    if (r.newer) {
+      const u = await window.api.downloadUpdate(r);
+      if (u && !u.ok && !u.cancelled) {
+        toast(u.error + ' 正在打开下载页…');
+        await window.api.openRelease(r.url);
+      }
+    } else {
+      toast(`已是最新版 v${r.current}`);
+    }
+  } catch (err) { toast('检查更新失败：' + cleanErr(err)); }
 });
 
 window.api.onUpdated(applyData);
