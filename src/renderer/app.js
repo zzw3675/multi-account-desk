@@ -377,7 +377,7 @@ $('testIpBtn').addEventListener('click', async () => {
 
 $('toggleSidebar').addEventListener('click', () => {
   const collapsed = document.body.classList.toggle('collapsed');
-  window.api.setSidebarWidth(collapsed ? 0 : 288);
+  window.api.setSidebarWidth(collapsed ? 0 : 292);
 });
 
 // ---------- 代理池面板 ----------

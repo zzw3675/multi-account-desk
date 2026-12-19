@@ -18,8 +18,8 @@ if (app.isPackaged && process.platform === 'win32') {
   } catch { /* 退回默认 userData */ }
 }
 
-const SIDEBAR_DEFAULT = 288;
-const TOOLBAR_HEIGHT = 52;
+const SIDEBAR_DEFAULT = 292;
+const TOOLBAR_HEIGHT = 58;
 const MAX_ALIVE_VIEWS = 6;
 
 let mainWindow = null;
