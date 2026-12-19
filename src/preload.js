@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('api', {
   openRelease: (url) => ipcRenderer.invoke('app:openRelease', url),
   setSidebarWidth: (w) => ipcRenderer.send('layout:sidebar', w),
   onUpdated: (fn) => ipcRenderer.on('accounts:updated', (_e, data) => fn(data)),
+  onUpdateProgress: (cb) => ipcRenderer.on('update:progress', (_e, d) => cb(d)),
   onEscape: (cb) => ipcRenderer.on('ui:escape', () => cb()),
   onToast: (fn) => ipcRenderer.on('toast', (_e, msg) => fn(msg)),
 });

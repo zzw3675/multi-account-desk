@@ -853,20 +853,37 @@ function registerIpc() {
       detail: '会自动下载、校验、替换程序文件并重启。账号数据（data 文件夹）原样保留，不用重新登录，代理也不会变。',
     });
     if (confirm.response !== 0) return { ok: false, cancelled: true };
+    const progress = (phase, percent) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:progress', { phase, percent });
+        mainWindow.setProgressBar(percent >= 0 && percent < 100 ? percent / 100 : -1);
+      }
+    };
     try {
-      toast(`正在下载 v${info.latest}…`);
+      progress(`正在下载 v${info.latest}`, 0);
       const res = await fetch(info.assetUrl, { headers: { 'User-Agent': 'MultiAccountDesk' } });
-      if (!res.ok) return { ok: false, error: `下载失败，GitHub 返回 ${res.status}` };
-      const buf = Buffer.from(await res.arrayBuffer());
+      if (!res.ok) { progress('', -1); return { ok: false, error: `下载失败，GitHub 返回 ${res.status}` }; }
+      const total = Number(res.headers.get('content-length')) || info.assetSize || 0;
+      const chunks = []; let received = 0; let lastPct = -1;
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value)); received += value.length;
+        const pct = total ? Math.floor(received / total * 100) : -1;
+        if (pct !== lastPct) { lastPct = pct; progress(`正在下载 v${info.latest}（${(received/1048576).toFixed(0)}/${(total/1048576).toFixed(0)} MB）`, pct); }
+      }
+      const buf = Buffer.concat(chunks);
+      progress('正在校验更新包', 100);
       const hash = crypto.createHash('sha256').update(buf).digest('hex');
-      if (hash !== info.assetDigest) return { ok: false, error: '更新包校验不通过，已放弃更新，当前版本不受影响' };
+      if (hash !== info.assetDigest) { progress('', -1); return { ok: false, error: '更新包校验不通过，已放弃更新，当前版本不受影响' }; }
       const appDir = path.dirname(app.getPath('exe'));
       const staging = path.join(appDir, '.update-staging');
       fs.rmSync(staging, { recursive: true, force: true });
       fs.mkdirSync(staging, { recursive: true });
       const zipPath = path.join(staging, 'update.zip');
       fs.writeFileSync(zipPath, buf);
-      toast('下载完成，正在解压…');
+      progress('下载完成，正在解压', 100);
       const { execFileSync } = require('node:child_process');
       execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
         `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${staging.replace(/'/g, "''")}' -Force`],

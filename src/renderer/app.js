@@ -246,7 +246,7 @@ function renderPool() {
 // ---------- 弹窗（打开时藏原生网页视图，防被盖住） ----------
 function setMask(id, open) {
   $(id).hidden = !open;
-  const anyOpen = ['modalMask', 'poolMask', 'confirmMask'].some((m) => !$(m).hidden);
+  const anyOpen = ['modalMask', 'poolMask', 'confirmMask', 'updateMask'].some((m) => !$(m).hidden);
   window.api.setModalOpen(anyOpen);
 }
 let confirmResolve = null;
@@ -478,7 +478,10 @@ $('updateBtn').addEventListener('click', async () => {
     const r = await window.api.checkUpdate();
     if (!r.ok) { toast('检查更新失败：' + r.error); return; }
     if (r.newer) {
+      $('updateBtn').disabled = true;
       const u = await window.api.downloadUpdate(r);
+      $('updateBtn').disabled = false;
+      setMask('updateMask', false);
       if (u && !u.ok && !u.cancelled) {
         toast(u.error + ' 正在打开下载页…');
         await window.api.openRelease(r.url);
@@ -496,6 +499,14 @@ window.api.list().then(applyData);
 window.api.onEscape && window.api.onEscape(() => {
   document.body.classList.remove('collapsed');
   window.api.setSidebarWidth(288);
-  ['modalMask', 'poolMask', 'confirmMask'].forEach((m) => { $(m).hidden = true; });
+  ['modalMask', 'poolMask', 'confirmMask', 'updateMask'].forEach((m) => { $(m).hidden = true; });
   window.api.setModalOpen(false);
+});
+
+window.api.onUpdateProgress && window.api.onUpdateProgress(({ phase, percent }) => {
+  if (percent < 0 || !phase) { setMask('updateMask', false); return; }
+  setMask('updateMask', true);
+  $('updatePhase').textContent = phase + '，请勿关闭软件';
+  $('updateBar').style.width = Math.max(0, Math.min(100, percent)) + '%';
+  $('updatePct').textContent = percent + '%';
 });
