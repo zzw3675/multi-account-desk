@@ -20,6 +20,13 @@ if (app.isPackaged && process.platform === 'win32') {
   } catch { /* 退回默认 userData */ }
 }
 
+process.on('uncaughtException', (err) => {
+  try {
+    const dir = app.getPath('userData');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'crash.log'), `[${new Date().toISOString()}] ${err.stack || err}\n`);
+  } catch { /* ignore */ }
+});
 const SIDEBAR_DEFAULT = 292;
 const TOOLBAR_HEIGHT = 58;
 const MAX_ALIVE_VIEWS = 6;
@@ -130,6 +137,7 @@ function publicState() {
       usedBy: used.has(p) ? used.get(p).name : null,
       usedById: used.has(p) ? used.get(p).id : null,
       status: poolStatus.get(p) || null,
+      useCount: (settings.proxyUseCount || {})[p] || 0,
     })),
   };
 }
@@ -238,7 +246,13 @@ function nodePortFor(link) {
   }
   return settings.nodePorts[link];
 }
-async function ensureSingBox(extraLink) {
+let singboxLock = Promise.resolve();
+function ensureSingBox(extraLink) {
+  const run = () => ensureSingBoxInner(extraLink);
+  singboxLock = singboxLock.then(run, run);
+  return singboxLock;
+}
+async function ensureSingBoxInner(extraLink) {
   const links = [...new Set([
     ...proxyPool.filter(isNodeLink),
     ...accounts.map((a) => a.proxy).filter(isNodeLink),
@@ -286,7 +300,12 @@ function accountSession(account) {
 }
 
 async function setAccountProxy(account, proxyStr, { reload = true } = {}) {
-  account.proxy = proxyStr ? normalizeProxy(proxyStr) : '';
+  const next = proxyStr ? normalizeProxy(proxyStr) : '';
+  if (next && next !== account.proxy) {
+    settings.proxyUseCount = settings.proxyUseCount || {};
+    settings.proxyUseCount[next] = (settings.proxyUseCount[next] || 0) + 1;
+  }
+  account.proxy = next;
   account.geo = null;
   const st = viewState.get(account.id) || {};
   delete st.exitIp;
@@ -807,7 +826,11 @@ function registerIpc() {
     if (!account) throw new Error('账号不存在');
     const avail = availableProxies(account.proxy ? normalizeProxy(account.proxy) : null);
     if (!avail.length) throw new Error('代理池里没有空闲代理了，先导入更多');
-    await setAccountProxy(account, avail[0]);
+    // 不随机：按池子顺序，换到当前代理后面第一条空闲的，到底了绕回开头
+    const curIdx = account.proxy ? proxyPool.indexOf(normalizeProxy(account.proxy)) : -1;
+    const ordered = [...avail].sort((a, b) => proxyPool.indexOf(a) - proxyPool.indexOf(b));
+    const next = ordered.find((p) => proxyPool.indexOf(p) > curIdx) || ordered[0];
+    await setAccountProxy(account, next);
     saveState();
     broadcast();
     return { proxyMasked: maskProxy(account.proxy), ...publicState() };

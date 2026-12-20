@@ -526,7 +526,23 @@ window.api.onUpdateProgress && window.api.onUpdateProgress(({ phase, percent }) 
   $('updatePct').textContent = percent + '%';
 });
 
-$('settingsBtn').addEventListener('click', () => setMask('settingsMask', true));
+function renderProxySummary() {
+  const box = $('proxySummary');
+  box.innerHTML = '';
+  const rows = [...(state.pool || [])].sort((a, b) => (b.useCount || 0) - (a.useCount || 0));
+  if (!rows.length) { box.innerHTML = '<p class="muted">代理池是空的</p>'; return; }
+  for (const item of rows) {
+    const row = document.createElement('div');
+    row.className = 'summary-row';
+    const name = document.createElement('span');
+    name.textContent = item.masked + (item.usedBy ? `（${item.usedBy} 在用）` : '');
+    const cnt = document.createElement('b');
+    cnt.textContent = `${item.useCount || 0} 次`;
+    row.append(name, cnt);
+    box.appendChild(row);
+  }
+}
+$('settingsBtn').addEventListener('click', () => { renderProxySummary(); setMask('settingsMask', true); });
 $('settingsClose').addEventListener('click', () => setMask('settingsMask', false));
 
 $('batchClose').addEventListener('click', () => setMask('batchMask', false));

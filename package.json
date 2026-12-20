@@ -55,5 +55,5 @@
     "start": "electron .",
     "test": "node --test test/proxy.test.js test/fingerprint.test.js"
   },
-  "version": "0.6.0"
+  "version": "0.6.1"
 }
