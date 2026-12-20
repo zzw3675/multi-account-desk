@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   list: () => ipcRenderer.invoke('accounts:list'),
   getProxy: (id) => ipcRenderer.invoke('accounts:getProxy', id),
+  getCreds: (id) => ipcRenderer.invoke('accounts:getCreds', id),
   create: (input) => ipcRenderer.invoke('accounts:create', input),
   createBatch: (input) => ipcRenderer.invoke('accounts:createBatch', input),
   update: (id, input) => ipcRenderer.invoke('accounts:update', id, input),

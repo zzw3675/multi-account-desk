@@ -58,7 +58,7 @@ function decryptText(stored) {
 function loadState() {
   try {
     const data = JSON.parse(fs.readFileSync(storePath(), 'utf8'));
-    accounts = (data.accounts || []).map((a) => ({ ...a, proxy: decryptText(a.proxyEnc), proxyEnc: undefined }));
+    accounts = (data.accounts || []).map((a) => ({ ...a, proxy: decryptText(a.proxyEnc), proxyEnc: undefined, password: decryptText(a.passwordEnc), passwordEnc: undefined }));
     proxyPool = (data.proxyPoolEnc || []).map(decryptText).filter(Boolean);
     settings = { ...settings, ...(data.settings || {}) };
     activeId = data.activeId || (accounts[0] && accounts[0].id) || null;
@@ -75,6 +75,7 @@ function saveState() {
       id: a.id, name: a.name, url: a.url, color: a.color, note: a.note || '', tags: a.tags || [], quota: a.quota || '', quotaReset: a.quotaReset || '', createdAt: a.createdAt,
       fingerprintSeed: a.fingerprintSeed, geo: a.geo || null,
       proxyEnc: encryptText(a.proxy || ''),
+      username: a.username || '', passwordEnc: encryptText(a.password || ''),
     })),
     proxyPoolEnc: proxyPool.map(encryptText),
   };
@@ -114,7 +115,7 @@ function publicState() {
     settings: { autoAssign: settings.autoAssign, density: settings.density || 'comfort', theme: settings.theme || 'violet' },
     accounts: accounts.map((a) => ({
       id: a.id, name: a.name, url: a.url, color: a.color, note: a.note || '', tags: a.tags || [], quota: a.quota || '', quotaReset: a.quotaReset || '',
-      hasProxy: !!a.proxy, proxyMasked: a.proxy ? maskProxy(a.proxy) : '',
+      hasProxy: !!a.proxy, username: a.username || '', hasCreds: !!(a.username && a.password), proxyMasked: a.proxy ? maskProxy(a.proxy) : '',
       state: viewState.get(a.id) || null,
       fingerprint: (() => { const f = profileFor(a); return {
         screen: `${f.screen.width}x${f.screen.height}`, cores: f.hardwareConcurrency,
@@ -266,6 +267,30 @@ function handleShortcut(event, input) {
   }
 }
 
+async function autofillCreds(wc, account) {
+  if (!account.username || !account.password) return false;
+  if (!/^https:\/\//i.test(wc.getURL())) return false;
+  const creds = JSON.stringify({ u: account.username, p: account.password });
+  const script = `(() => {
+    const creds = ${creds};
+    const pw = document.querySelector('input[type="password"]:not([disabled])');
+    if (!pw || pw.value) return false;
+    const inputs = [...document.querySelectorAll('input')].filter((i) =>
+      ['text','email','tel',''].includes(i.type) && !i.disabled && i.offsetParent !== null);
+    const user = inputs.filter((i) => i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop() || inputs[0];
+    const set = (el, v) => {
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+      if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    if (user && !user.value) set(user, creds.u);
+    set(pw, creds.p);
+    return true;
+  })()`;
+  return wc.executeJavaScript(script).catch(() => false);
+}
+
 function wireWebContents(wc, account) {
   wc.setUserAgent(chromeUA());
   applyFingerprint(wc, account);
@@ -288,6 +313,7 @@ function wireWebContents(wc, account) {
   wc.on('page-title-updated', update);
   wc.on('did-start-loading', update);
   wc.on('did-stop-loading', update);
+  wc.on('did-finish-load', () => { autofillCreds(wc, account).catch(() => {}); });
   wc.on('did-fail-load', (_e, code, desc, _url, isMain) => {
     if (isMain && code !== -3) toast(`页面加载失败（${desc}），可点刷新或切其他账号，Ctrl+B 回侧边栏`);
   });
@@ -481,6 +507,7 @@ function createAccount(input) {
     note: String(input.note || '').trim(),
     tags: Array.isArray(input.tags) ? input.tags : [],
     quota: String(input.quota || ''), quotaReset: String(input.quotaReset || '').trim(),
+    username: String(input.username || '').trim(), password: String(input.password || ''),
     name: String(input.name || '').trim() || autoName(url),
     url, proxy,
     color: input.color || '#4f7cff',
@@ -500,6 +527,11 @@ function registerIpc() {
     return account ? (account.proxy || '') : '';
   });
 
+  ipcMain.handle('accounts:getCreds', (_e, id) => {
+    const account = accounts.find((a) => a.id === id);
+    return account ? { username: account.username || '', password: account.password || '' } : { username: '', password: '' };
+  });
+
   ipcMain.handle('accounts:create', (_e, input) => {
     const account = createAccount(input);
     saveState();
@@ -508,9 +540,15 @@ function registerIpc() {
   });
 
   ipcMain.handle('accounts:createBatch', (_e, input) => {
-    const count = Math.max(1, Math.min(100, Number(input.count) || 1));
+    const creds = Array.isArray(input.creds) ? input.creds.slice(0, 200) : [];
+    const count = creds.length || Math.max(1, Math.min(100, Number(input.count) || 1));
     const created = [];
-    for (let i = 0; i < count; i++) created.push(createAccount({ url: input.url, color: input.color }));
+    for (let i = 0; i < count; i++) {
+      const c = creds[i] || {};
+      created.push(createAccount({ url: input.url, color: input.color,
+        name: c.username ? undefined : undefined,
+        username: c.username || '', password: c.password || '' }));
+    }
     saveState();
     if (created.length) activate(created[0].id);
     return { ...publicState(), created: created.length, withProxy: created.filter((a) => a.proxy).length };
@@ -530,6 +568,8 @@ function registerIpc() {
     if (input.tags !== undefined) account.tags = Array.isArray(input.tags) ? input.tags.slice(0, 12) : [];
     if (input.quota !== undefined) account.quota = String(input.quota);
     if (input.quotaReset !== undefined) account.quotaReset = String(input.quotaReset).trim();
+    if (input.username !== undefined) account.username = String(input.username).trim();
+    if (input.password !== undefined) account.password = String(input.password);
     if (proxyChanged) await setAccountProxy(account, newProxy);
     saveState();
     if (views.has(id) && urlChanged && !proxyChanged) views.get(id).webContents.loadURL(account.url).catch(() => {});
@@ -578,6 +618,9 @@ function registerIpc() {
     if (action === 'forward') (wc.navigationHistory ? wc.navigationHistory.goForward() : wc.goForward());
     if (action === 'reload') wc.reload();
     if (action === 'home') wc.loadURL(account.url).catch(() => {});
+    if (action === 'autofill') {
+      autofillCreds(wc, account).then((ok) => toast(ok ? '已自动填入用户名和密码' : '没找到登录框，或该账号没存账密'));
+    }
     if (action === 'external' && /^https?:\/\//i.test(wc.getURL())) shell.openExternal(wc.getURL()).catch(() => {});
   });
 

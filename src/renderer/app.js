@@ -105,7 +105,7 @@ function render() {
 
       const badge = document.createElement('span');
       badge.className = 'badge' + (a.hasProxy ? ' proxy' : '');
-      badge.textContent = a.hasProxy ? '代理' : '直连';
+      badge.textContent = (a.hasProxy ? '代理' : '直连') + (a.hasCreds ? ' 🔑' : '');
       badge.title = a.proxyMasked || '未绑定代理';
 
       const ops = document.createElement('div');
@@ -246,7 +246,7 @@ function renderPool() {
 // ---------- 弹窗（打开时藏原生网页视图，防被盖住） ----------
 function setMask(id, open) {
   $(id).hidden = !open;
-  const anyOpen = ['modalMask', 'poolMask', 'confirmMask', 'updateMask'].some((m) => !$(m).hidden);
+  const anyOpen = ['modalMask', 'poolMask', 'confirmMask', 'updateMask', 'settingsMask'].some((m) => !$(m).hidden);
   window.api.setModalOpen(anyOpen);
 }
 let confirmResolve = null;
@@ -275,6 +275,9 @@ function openForm(account) {
   $('fProxy').value = '';
   if (account) window.api.getProxy(account.id).then((v) => { if (editingId === account.id) $('fProxy').value = v || ''; });
   $('fColor').value = account ? (account.color || '#4f7cff') : '#4f7cff';
+  $('fUsername').value = account ? (account.username || '') : '';
+  $('fPassword').value = '';
+  if (account) window.api.getCreds(account.id).then((c) => { if (editingId === account.id) $('fPassword').value = c.password || ''; });
   $('fTags').value = account ? (account.tags || []).join(', ') : '';
   $('fNote').value = account ? (account.note || '') : '';
   $('fQuota').value = account ? (account.quota || '') : '';
@@ -326,6 +329,8 @@ $('accountForm').addEventListener('submit', async (e) => {
     note: $('fNote').value.trim(),
     quota: $('fQuota').value,
     quotaReset: $('fQuotaReset').value.trim(),
+    username: $('fUsername').value.trim(),
+    password: $('fPassword').value,
   };
   try {
     const data = editingId
@@ -360,6 +365,7 @@ $('forwardBtn').addEventListener('click', () => window.api.nav('forward'));
 $('reloadBtn').addEventListener('click', () => window.api.nav('reload'));
 $('homeBtn').addEventListener('click', () => window.api.nav('home'));
 $('externalBtn').addEventListener('click', () => window.api.nav('external'));
+$('autofillBtn').addEventListener('click', () => window.api.nav('autofill'));
 $('testIpBtn').addEventListener('click', async () => {
   if (!activeId) { toast('先选一个账号'); return; }
   $('testIpBtn').disabled = true;
@@ -382,6 +388,7 @@ $('toggleSidebar').addEventListener('click', () => {
 
 // ---------- 代理池面板 ----------
 
+$('batchBtn').addEventListener('click', () => { setMask('poolMask', true); renderPool(); $('bCreds').focus(); $('bCreds').scrollIntoView({ block: 'center' }); });
 $('poolBtn').addEventListener('click', () => { setMask('poolMask', true); renderPool(); $('poolText').focus(); });
 $('poolClose').addEventListener('click', () => setMask('poolMask', false));
 
@@ -435,11 +442,15 @@ $('autoAssignChk').addEventListener('change', async (e) => {
 
 $('batchCreateBtn').addEventListener('click', async () => {
   const count = Number($('bCount').value) || 1;
+  const creds = $('bCreds').value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const m = line.split(/----|\t|,|\s{2,}|\s/).filter(Boolean);
+    return m.length >= 2 ? { username: m[0], password: m.slice(1).join(' ') } : null;
+  }).filter(Boolean);
   try {
-    const r = await window.api.createBatch({ url: $('bPreset').value, count });
+    const r = await window.api.createBatch({ url: $('bPreset').value, count, creds });
     applyData(r);
     setMask('poolMask', false);
-    toast(`已创建 ${r.created} 个账号，${r.withProxy} 个自动分配了代理`);
+    toast(`已创建 ${r.created} 个账号，${r.withProxy} 个自动分配了代理${creds.length ? '，账密已存好，打开登录页自动填' : ''}`);
   } catch (err) { toast(cleanErr(err)); }
 });
 
@@ -499,7 +510,7 @@ window.api.list().then(applyData);
 window.api.onEscape && window.api.onEscape(() => {
   document.body.classList.remove('collapsed');
   window.api.setSidebarWidth(288);
-  ['modalMask', 'poolMask', 'confirmMask', 'updateMask'].forEach((m) => { $(m).hidden = true; });
+  ['modalMask', 'poolMask', 'confirmMask', 'updateMask', 'settingsMask'].forEach((m) => { $(m).hidden = true; });
   window.api.setModalOpen(false);
 });
 
@@ -510,3 +521,6 @@ window.api.onUpdateProgress && window.api.onUpdateProgress(({ phase, percent }) 
   $('updateBar').style.width = Math.max(0, Math.min(100, percent)) + '%';
   $('updatePct').textContent = percent + '%';
 });
+
+$('settingsBtn').addEventListener('click', () => setMask('settingsMask', true));
+$('settingsClose').addEventListener('click', () => setMask('settingsMask', false));

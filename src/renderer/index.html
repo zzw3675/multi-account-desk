@@ -16,14 +16,9 @@
     <div id="tagBar" hidden></div>
     <nav id="accountList"></nav>
     <footer>
+      <button id="batchBtn" class="wide">批量建号（带账密）</button>
       <button id="poolBtn" class="wide">代理池 <span id="poolCount" class="badge"></span></button>
-      <div class="row">
-        <button id="densityBtn" class="grow" title="切换侧边栏信息密度：紧凑/舒适/宽松">密度</button>
-        <button id="backupBtn" class="grow" title="备份全部账号数据（登录态+代理+指纹）">备份</button>
-        <button id="restoreBtn" class="grow" title="从备份恢复，恢复后自动重启">恢复</button>
-        <button id="updateBtn" class="grow" title="检查 GitHub 上的新版本">检查更新</button>
-      </div>
-      <div id="themeBar"><span class="tlabel">色系</span></div>
+      <button id="settingsBtn" class="wide">⚙ 设置</button>
       <div class="hint">Ctrl/Cmd + 1~9 切号 · Ctrl+Tab 轮换<br>拖拽账号可排序</div>
     </footer>
   </aside>
@@ -36,6 +31,7 @@
     <button id="homeBtn" title="回到账号主页">⌂</button>
     <div id="urlBar" title="">未选择账号</div>
     <span id="exitIp" class="chip" hidden></span>
+    <button id="autofillBtn" title="把该账号存的用户名密码填进登录框">填账密</button>
     <button id="testIpBtn" title="测当前账号出口 IP">测 IP</button>
     <button id="externalBtn" title="在系统浏览器打开当前页">外部打开</button>
   </div>
@@ -74,6 +70,14 @@
       <div class="row">
         <button type="button" id="testProxyBtn">测这条代理</button>
         <span id="proxyResult" class="muted"></span>
+      </div>
+      <div class="row">
+        <label class="flex1">用户名（自动填登录框）
+          <input id="fUsername" autocomplete="off" placeholder="邮箱 / 用户名">
+        </label>
+        <label class="flex1">密码（加密存本机）
+          <input id="fPassword" type="password" autocomplete="new-password" placeholder="••••••">
+        </label>
       </div>
       <label>标签（逗号分隔，如：抖音, 养号, 主力）
         <input id="fTags" placeholder="抖音, 养号">
@@ -134,7 +138,10 @@
       <div id="poolList"></div>
       <hr>
       <h3>批量建号</h3>
-      <p class="muted">一次建多个同平台账号，自动命名、自动一人一条代理。建好后逐个点进去登录即可。</p>
+      <p class="muted">一次建多个同平台账号，自动命名、自动一人一条代理。也可以粘贴用户名密码批量建号，之后打开登录页自动填入（不自动提交）。</p>
+      <label>批量账密（一行一个，格式：用户名----密码，也支持逗号/空格分隔；填了就按行数建号）
+        <textarea id="bCreds" rows="5" placeholder="user1@mail.com----pass123&#10;user2@mail.com----pass456"></textarea>
+      </label>
       <div class="row wrap">
         <select id="bPreset">
           <option value="https://hark.com">Hark Pro</option>
@@ -153,6 +160,27 @@
     </div>
   </div>
 
+  <div id="settingsMask" hidden>
+    <div class="modal confirm-modal">
+      <div class="row between">
+        <h3 class="mt0">设置</h3>
+        <button id="settingsClose">关闭</button>
+      </div>
+      <p class="muted">主题色系</p>
+      <div id="themeBar"><span class="tlabel">色系</span></div>
+      <p class="muted mt14">侧边栏密度</p>
+      <div class="row">
+        <button id="densityBtn" class="grow">密度·舒适</button>
+      </div>
+      <p class="muted mt14">数据与更新</p>
+      <div class="row wrap">
+        <button id="backupBtn" class="grow">备份</button>
+        <button id="restoreBtn" class="grow">恢复</button>
+        <button id="updateBtn" class="grow">检查更新</button>
+      </div>
+      <p class="muted mt14">快捷键：Ctrl+1~9 切号 · Ctrl+Tab 轮换 · Ctrl+K 搜索 · Esc/Ctrl+B 回侧边栏</p>
+    </div>
+  </div>
   <div id="toast" hidden></div>
   <div id="confirmMask" hidden>
     <div class="modal confirm-modal">
