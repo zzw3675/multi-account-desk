@@ -261,7 +261,7 @@ body.theme-cream select option { background: #fffaf2; color: #3d342a; }
   display: flex; align-items: center; justify-content: center; z-index: 60; }
 #confirmMask[hidden] { display: none; }
 .confirm-modal { width: min(380px, 90vw); }
-.confirm-modal p { margin: 4px 0 18px; line-height: 1.6; }
+.confirm-modal p { margin: 4px 0 18px; line-height: 1.6; white-space: pre-line; }
 .row.end { justify-content: flex-end; }
 
 #updateMask { position: fixed; inset: 0; background: rgba(8,6,20,.55); backdrop-filter: blur(6px);

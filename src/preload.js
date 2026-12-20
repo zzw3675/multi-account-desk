@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   testProxy: (proxy) => ipcRenderer.invoke('proxy:test', proxy),
   poolImport: (text) => ipcRenderer.invoke('pool:import', text),
   poolRemove: (proxy) => ipcRenderer.invoke('pool:remove', proxy),
+  poolAssignOne: (index, accountId) => ipcRenderer.invoke('pool:assignOne', index, accountId),
   poolClearUnused: () => ipcRenderer.invoke('pool:clearUnused'),
   poolTestAll: () => ipcRenderer.invoke('pool:testAll'),
   poolAssign: (mode) => ipcRenderer.invoke('pool:assign', mode),

@@ -235,10 +235,21 @@ function renderPool() {
     if (!item.status) { st.className = 'st-none'; st.textContent = '未测'; }
     else if (item.status.ok) { st.className = 'st-ok'; st.textContent = `${item.status.ip} · ${item.status.ms}ms`; }
     else { st.className = 'st-fail'; st.textContent = '不通'; }
+    const pick = document.createElement('button');
+    pick.textContent = '给当前号';
+    pick.title = '把这条代理指定给侧边栏当前选中的账号';
+    pick.disabled = !!item.usedBy && item.usedById !== activeId;
+    pick.onclick = async () => {
+      if (!activeId) { toast('先在侧边栏选一个账号'); return; }
+      try {
+        applyData(await window.api.poolAssignOne(item.index, activeId));
+        toast('已指定这条代理给当前账号');
+      } catch (err) { toast(cleanErr(err)); }
+    };
     const del = document.createElement('button');
     del.textContent = '删';
     del.onclick = async () => applyData(await window.api.poolRemove(item.index));
-    row.append(addr, who, st, del);
+    row.append(addr, who, st, pick, del);
     list.appendChild(row);
   }
 }
@@ -493,6 +504,8 @@ $('updateBtn').addEventListener('click', async () => {
     const r = await window.api.checkUpdate();
     if (!r.ok) { toast('检查更新失败：' + r.error); return; }
     if (r.newer) {
+      const yes = await askConfirm(`发现新版本 v${r.latest}（当前 v${r.current}）。\n\n点确定会自动下载、校验、替换程序文件并重启。账号数据原样保留，不用重新登录，代理也不会变。`);
+      if (!yes) return;
       $('updateBtn').disabled = true;
       const u = await window.api.downloadUpdate(r);
       $('updateBtn').disabled = false;
@@ -529,7 +542,7 @@ window.api.onUpdateProgress && window.api.onUpdateProgress(({ phase, percent }) 
 function renderProxySummary() {
   const box = $('proxySummary');
   box.innerHTML = '';
-  const rows = [...(state.pool || [])].sort((a, b) => (b.useCount || 0) - (a.useCount || 0));
+  const rows = [...(pool || [])].sort((a, b) => (b.useCount || 0) - (a.useCount || 0));
   if (!rows.length) { box.innerHTML = '<p class="muted">代理池是空的</p>'; return; }
   for (const item of rows) {
     const row = document.createElement('div');

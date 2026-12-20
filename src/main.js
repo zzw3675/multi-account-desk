@@ -27,6 +27,14 @@ process.on('uncaughtException', (err) => {
     fs.appendFileSync(path.join(dir, 'crash.log'), `[${new Date().toISOString()}] ${err.stack || err}\n`);
   } catch { /* ignore */ }
 });
+app.on('child-process-gone', (_e, details) => {
+  try {
+    fs.appendFileSync(path.join(app.getPath('userData'), 'crash.log'),
+      `[${new Date().toISOString()}] child-process-gone ${JSON.stringify(details)}\n`);
+  } catch { /* ignore */ }
+});
+// 用着用着闪退且无 crash.log，多为 GPU 进程崩溃带走主进程：关硬件加速保稳
+app.disableHardwareAcceleration();
 const SIDEBAR_DEFAULT = 292;
 const TOOLBAR_HEIGHT = 58;
 const MAX_ALIVE_VIEWS = 6;
@@ -343,22 +351,40 @@ async function autofillCreds(wc, account) {
   if (!account.username || !account.password) return false;
   if (!/^https:\/\//i.test(wc.getURL())) return false;
   const creds = JSON.stringify({ u: account.username, p: account.password });
+  // 两步登录（先邮箱后密码，如 Hark）也要填：没密码框时先填用户名，
+  // 并挂 MutationObserver 等密码框出现再填密码；只填空框、不自动提交
   const script = `(() => {
     const creds = ${creds};
-    const pw = document.querySelector('input[type="password"]:not([disabled])');
-    if (!pw || pw.value) return false;
-    const inputs = [...document.querySelectorAll('input')].filter((i) =>
-      ['text','email','tel',''].includes(i.type) && !i.disabled && i.offsetParent !== null);
-    const user = inputs.filter((i) => i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop() || inputs[0];
     const set = (el, v) => {
       const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
       if (desc && desc.set) desc.set.call(el, v); else el.value = v;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     };
-    if (user && !user.value) set(user, creds.u);
-    set(pw, creds.p);
-    return true;
+    const visible = (i) => !i.disabled && i.offsetParent !== null;
+    const fill = () => {
+      let did = false;
+      const pw = [...document.querySelectorAll('input[type="password"]')].find(visible);
+      const inputs = [...document.querySelectorAll('input')].filter((i) =>
+        ['text','email','tel',''].includes(i.type) && visible(i));
+      const hinted = inputs.find((i) => /email|user|phone|account|邮箱|账号|手机/i.test(
+        (i.placeholder || '') + ' ' + (i.autocomplete || '') + ' ' + (i.name || '') + ' ' + (i.id || '')));
+      let user = hinted;
+      if (!user && pw) user = inputs.filter((i) => i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+      if (!user && inputs.length === 1) user = inputs[0];
+      if (user && !user.value) { set(user, creds.u); did = true; }
+      if (pw && !pw.value) { set(pw, creds.p); did = true; }
+      return did;
+    };
+    const first = fill();
+    if (!window.__madCredWatch) {
+      window.__madCredWatch = true;
+      let tries = 0;
+      const obs = new MutationObserver(() => { if (fill() || ++tries > 200) { /* keep watching for step 2 */ } });
+      obs.observe(document.documentElement, { childList: true, subtree: true });
+      setTimeout(() => { obs.disconnect(); window.__madCredWatch = false; }, 120000);
+    }
+    return first;
   })()`;
   return wc.executeJavaScript(script).catch(() => false);
 }
@@ -367,6 +393,13 @@ function wireWebContents(wc, account) {
   wc.setUserAgent(chromeUA());
   applyFingerprint(wc, account);
   wc.on('before-input-event', handleShortcut);
+  wc.on('render-process-gone', (_e, details) => {
+    try {
+      fs.appendFileSync(path.join(app.getPath('userData'), 'crash.log'),
+        `[${new Date().toISOString()}] render-process-gone ${account.name} ${JSON.stringify(details)}\n`);
+    } catch { /* ignore */ }
+    if (!wc.isDestroyed()) wc.reload();
+  });
 
   const update = () => {
     const prev = viewState.get(account.id) || {};
@@ -821,6 +854,19 @@ function registerIpc() {
     return { assigned, stillEmpty: accounts.filter((a) => !a.proxy).length, ...publicState() };
   });
 
+  ipcMain.handle('pool:assignOne', async (_e, index, accountId) => {
+    const account = accounts.find((a) => a.id === accountId);
+    if (!account) throw new Error('先在侧边栏选一个账号');
+    const proxy = proxyPool[index];
+    if (!proxy) throw new Error('代理不存在');
+    const holder = accounts.find((a) => a.id !== accountId && a.proxy && normalizeProxy(a.proxy) === proxy);
+    if (holder) throw new Error(`这条已被「${holder.name}」占用，先给它换一条`);
+    await setAccountProxy(account, proxy);
+    saveState();
+    broadcast();
+    return publicState();
+  });
+
   ipcMain.handle('pool:swap', async (_e, id) => {
     const account = accounts.find((a) => a.id === id);
     if (!account) throw new Error('账号不存在');
@@ -966,12 +1012,7 @@ function registerIpc() {
       return { ok: false, error: '更新包地址不合法' };
     }
     if (!info.assetDigest) return { ok: false, error: '更新包缺少校验值，已放弃自动更新，请手动下载' };
-    const confirm = await dialog.showMessageBox(mainWindow, {
-      type: 'info', buttons: ['下载并自动更新', '取消'], defaultId: 0, cancelId: 1,
-      message: `更新到 v${info.latest}？`,
-      detail: '会自动下载、校验、替换程序文件并重启。账号数据（data 文件夹）原样保留，不用重新登录，代理也不会变。',
-    });
-    if (confirm.response !== 0) return { ok: false, cancelled: true };
+    // 确认框由渲染进程的应用内弹窗完成，不再弹 Windows 原生框
     const progress = (phase, percent) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:progress', { phase, percent });
@@ -995,7 +1036,7 @@ function registerIpc() {
       };
       // 多连接分片下载：GitHub 单连接在国内慢，6 路并行拉满带宽；不支持 Range 时退回单连接
       let buf = null;
-      const PARTS = 6;
+      const PARTS = 16;
       if (total > 8 * 1048576) {
         try {
           const partSize = Math.ceil(total / PARTS);
