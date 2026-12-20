@@ -10,6 +10,7 @@
 //   host:port            （默认按 http）
 
 const SUPPORTED = new Set(['http', 'https', 'socks5', 'socks4']);
+const { isNodeLink, parseNode, maskNode } = require('./nodes');
 
 function parseProxy(input) {
   if (input == null) return null;
@@ -54,6 +55,7 @@ function toProxyRules(parsed) {
 
 // 展示用：隐藏密码
 function maskProxy(input) {
+  if (isNodeLink(input)) return maskNode(input);
   const p = parseProxy(input);
   if (!p) return '';
   const auth = p.username ? `${p.username}${p.password ? ':•••' : ''}@` : '';
@@ -62,6 +64,7 @@ function maskProxy(input) {
 
 // 规范化成 scheme://user:pass@host:port（账密做 URL 编码）
 function normalizeProxy(input) {
+  if (isNodeLink(input)) { parseNode(String(input).trim(), 'check'); return String(input).trim(); }
   const p = parseProxy(input);
   if (!p) return '';
   const auth = p.username
@@ -86,6 +89,7 @@ function parseProxyLine(line) {
     raw = raw.slice(schemePrefix[0].length).trim();
   }
 
+  if (isNodeLink(raw)) return normalizeProxy(raw);
   if (raw.includes('://')) return normalizeProxy(raw);
   if (raw.includes('@')) return normalizeProxy(`${scheme}://${raw}`);
 

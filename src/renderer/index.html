@@ -124,7 +124,7 @@
         <h2>代理池</h2>
         <button id="poolClose">关闭</button>
       </header>
-      <p class="muted">把一堆代理粘进来，一行一条。支持 <code>host:port:user:pass</code>、<code>user:pass@host:port</code>、<code>socks5://…</code> 等格式，自动去重。</p>
+      <p class="muted">把一堆代理或节点粘进来，一行一条。支持 <code>host:port:user:pass</code>、<code>socks5://…</code>，也支持 <code>hy2://</code>、<code>vless://</code>、<code>trojan://</code>、<code>ss://</code>、<code>tuic://</code> 节点链接（内置 sing-box 自动转换），自动去重。</p>
       <textarea id="poolText" rows="6" placeholder="1.2.3.4:8080:alice:secret&#10;socks5://5.6.7.8:1080&#10;http://user:pass@9.9.9.9:3128"></textarea>
       <div class="row wrap">
         <button id="poolImportBtn" class="primary">导入到池子</button>

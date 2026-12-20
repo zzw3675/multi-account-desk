@@ -31,7 +31,13 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Multi-Account Desk"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "resources/sing-box.exe",
+        "to": "sing-box.exe"
+      }
+    ]
   },
   "description": "Multi-Account Desk：多账号桌面平台，侧边栏一键切号，每账号独立登录态、独立代理、独立指纹",
   "devDependencies": {
@@ -49,5 +55,5 @@
     "start": "electron .",
     "test": "node --test test/proxy.test.js test/fingerprint.test.js"
   },
-  "version": "0.5.1"
+  "version": "0.6.0"
 }

@@ -6,6 +6,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseProxy, toProxyRules, maskProxy, normalizeProxy, parseProxyList } = require('./proxy');
 const { buildProfile, buildFingerprintScript, localeForCountry, acceptLanguage } = require('./fingerprint');
+const { isNodeLink, parseNode } = require('./nodes');
+const { spawn } = require('node:child_process');
 
 // 绿色版：打包后数据放在 exe 旁边的 data/ 目录，整个文件夹拷走即迁移。
 // 目录不可写时（比如被放进 Program Files）自动退回系统 AppData。
@@ -218,7 +220,58 @@ function chromeUA() {
     .replace(new RegExp(`\\s${app.getName()}/[\\d.]+`), '');
 }
 
+let singboxProc = null;
+let singboxConfigHash = '';
+function singboxExe() {
+  if (process.env.SINGBOX_PATH) return process.env.SINGBOX_PATH;
+  if (app.isPackaged) return path.join(process.resourcesPath, 'sing-box.exe');
+  return path.join(__dirname, '..', 'resources', process.platform === 'win32' ? 'sing-box.exe' : 'sing-box');
+}
+function nodePortFor(link) {
+  settings.nodePorts = settings.nodePorts || {};
+  if (!settings.nodePorts[link]) {
+    const used = new Set(Object.values(settings.nodePorts));
+    let port = 31000;
+    while (used.has(port)) port++;
+    settings.nodePorts[link] = port;
+    saveState();
+  }
+  return settings.nodePorts[link];
+}
+async function ensureSingBox(extraLink) {
+  const links = [...new Set([
+    ...proxyPool.filter(isNodeLink),
+    ...accounts.map((a) => a.proxy).filter(isNodeLink),
+    ...(extraLink && isNodeLink(extraLink) ? [extraLink] : []),
+  ])];
+  if (!links.length) return;
+  const cfg = {
+    log: { level: 'warn' },
+    inbounds: links.map((l, i) => ({ type: 'socks', tag: 'in-' + i, listen: '127.0.0.1', listen_port: nodePortFor(l) })),
+    outbounds: [...links.map((l, i) => parseNode(l, 'out-' + i)), { type: 'direct', tag: 'direct' }],
+    route: { rules: links.map((_, i) => ({ inbound: 'in-' + i, outbound: 'out-' + i })), final: 'direct' },
+  };
+  const text = JSON.stringify(cfg);
+  const hash = crypto.createHash('sha256').update(text).digest('hex');
+  if (singboxProc && hash === singboxConfigHash) return;
+  const cfgPath = path.join(app.getPath('userData'), 'singbox.json');
+  fs.writeFileSync(cfgPath, text, 'utf8');
+  if (singboxProc) { try { singboxProc.kill(); } catch { /* ignore */ } singboxProc = null; }
+  singboxConfigHash = hash;
+  singboxProc = spawn(singboxExe(), ['run', '-c', cfgPath], { windowsHide: true });
+  singboxProc.on('error', (e) => toast('sing-box 内核启动失败：' + e.message));
+  singboxProc.stderr.on('data', () => {});
+  await new Promise((r) => setTimeout(r, 600));
+}
+app.on('before-quit', () => { if (singboxProc) { try { singboxProc.kill(); } catch { /* ignore */ } } });
+
 async function applyProxy(sess, proxyStr) {
+  if (isNodeLink(proxyStr)) {
+    await ensureSingBox(proxyStr);
+    const port = nodePortFor(String(proxyStr).trim());
+    await sess.setProxy({ mode: 'fixed_servers', proxyRules: `socks=127.0.0.1:${port}`, proxyBypassRules: '<local>' });
+    return { scheme: 'socks5', host: '127.0.0.1', port, username: '', password: '' };
+  }
   const parsed = parseProxy(proxyStr);
   if (!parsed) {
     await sess.setProxy({ mode: 'direct' });
@@ -904,19 +957,55 @@ function registerIpc() {
     };
     try {
       progress(`正在下载 v${info.latest}`, 0);
-      const res = await fetch(info.assetUrl, { headers: { 'User-Agent': 'MultiAccountDesk' } });
-      if (!res.ok) { progress('', -1); return { ok: false, error: `下载失败，GitHub 返回 ${res.status}` }; }
-      const total = Number(res.headers.get('content-length')) || info.assetSize || 0;
-      const chunks = []; let received = 0; let lastPct = -1;
-      const reader = res.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(Buffer.from(value)); received += value.length;
+      const total = info.assetSize || 0;
+      const startedAt = Date.now();
+      let received = 0; let lastPct = -1;
+      const onChunk = (n) => {
+        received += n;
         const pct = total ? Math.floor(received / total * 100) : -1;
-        if (pct !== lastPct) { lastPct = pct; progress(`正在下载 v${info.latest}（${(received/1048576).toFixed(0)}/${(total/1048576).toFixed(0)} MB）`, pct); }
+        if (pct !== lastPct) {
+          lastPct = pct;
+          const secs = Math.max(1, (Date.now() - startedAt) / 1000);
+          const speed = (received / 1048576 / secs).toFixed(1);
+          progress(`正在下载 v${info.latest}（${(received/1048576).toFixed(0)}/${(total/1048576).toFixed(0)} MB · ${speed} MB/s）`, pct);
+        }
+      };
+      // 多连接分片下载：GitHub 单连接在国内慢，6 路并行拉满带宽；不支持 Range 时退回单连接
+      let buf = null;
+      const PARTS = 6;
+      if (total > 8 * 1048576) {
+        try {
+          const partSize = Math.ceil(total / PARTS);
+          const buffers = await Promise.all(Array.from({ length: PARTS }, async (_, i) => {
+            const start = i * partSize;
+            const end = Math.min(total - 1, start + partSize - 1);
+            const r = await fetch(info.assetUrl, { headers: { 'User-Agent': 'MultiAccountDesk', Range: `bytes=${start}-${end}` } });
+            if (r.status !== 206) throw new Error('no-range');
+            const chunks = [];
+            const reader = r.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(Buffer.from(value)); onChunk(value.length);
+            }
+            return Buffer.concat(chunks);
+          }));
+          buf = Buffer.concat(buffers);
+          if (buf.length !== total) buf = null;
+        } catch { buf = null; received = 0; lastPct = -1; }
       }
-      const buf = Buffer.concat(chunks);
+      if (!buf) {
+        const res = await fetch(info.assetUrl, { headers: { 'User-Agent': 'MultiAccountDesk' } });
+        if (!res.ok) { progress('', -1); return { ok: false, error: `下载失败，GitHub 返回 ${res.status}` }; }
+        const chunks = [];
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(Buffer.from(value)); onChunk(value.length);
+        }
+        buf = Buffer.concat(chunks);
+      }
       progress('正在校验更新包', 100);
       const hash = crypto.createHash('sha256').update(buf).digest('hex');
       if (hash !== info.assetDigest) { progress('', -1); return { ok: false, error: '更新包校验不通过，已放弃更新，当前版本不受影响' }; }
