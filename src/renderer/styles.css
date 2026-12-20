@@ -292,3 +292,10 @@ body.theme-cream select option { background: #fffaf2; color: #3d342a; }
 .summary-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
 .summary-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; padding: 6px 10px; border-radius: 10px; background: var(--surface2, rgba(255,255,255,.05)); }
 .summary-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.swap-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 8px; max-height: 240px; overflow-y: auto; }
+.swap-opt { text-align: left; font-size: 12px; padding: 8px 10px; border-radius: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swap-opt.current { outline: 1px solid var(--accent, #8b7cf6); }
+.swap-empty { font-size: 12px; opacity: .7; padding: 8px 10px; }
+
+.account.selected { outline: 1px dashed var(--accent, #8b7cf6); outline-offset: -1px; }

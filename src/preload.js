@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('api', {
   poolSwap: (id) => ipcRenderer.invoke('pool:swap', id),
   regenFingerprint: (id) => ipcRenderer.invoke('accounts:regenFingerprint', id),
   setAutoAssign: (v) => ipcRenderer.invoke('settings:setAutoAssign', v),
+  setFingerprint: (v) => ipcRenderer.invoke('settings:setFingerprint', v),
   setDensity: (v) => ipcRenderer.invoke('settings:setDensity', v),
   setModalOpen: (v) => ipcRenderer.send('layout:modal', v),
   setTheme: (v) => ipcRenderer.invoke('settings:setTheme', v),

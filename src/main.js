@@ -129,7 +129,7 @@ function publicState() {
   const used = usedProxyMap();
   return {
     activeId,
-    settings: { autoAssign: settings.autoAssign, density: settings.density || 'comfort', theme: settings.theme || 'violet' },
+    settings: { autoAssign: settings.autoAssign, fingerprint: settings.fingerprint !== false, density: settings.density || 'comfort', theme: settings.theme || 'violet' },
     accounts: accounts.map((a) => ({
       id: a.id, name: a.name, url: a.url, color: a.color, note: a.note || '', tags: a.tags || [], quota: a.quota || '', quotaReset: a.quotaReset || '',
       hasProxy: !!a.proxy, username: a.username || '', hasCreds: !!(a.username && a.password), proxyMasked: a.proxy ? maskProxy(a.proxy) : '',
@@ -171,6 +171,11 @@ function chromeMajor() { return String(process.versions.chrome || '130').split('
 const fpScriptIds = new Map();
 async function applyFingerprint(wc, account) {
   try { wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); } catch { /* 老版本忽略 */ }
+  if (settings.fingerprint === false) {
+    // 关指纹：不挂 CDP、不注入，Cloudflare Turnstile 等验证更容易过
+    try { if (wc.debugger.isAttached()) wc.debugger.detach(); } catch { /* ignore */ }
+    return;
+  }
   const profile = profileFor(account);
   try {
     if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
@@ -199,8 +204,10 @@ async function applyFingerprint(wc, account) {
     });
     const oldId = fpScriptIds.get(wc.id);
     if (oldId) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: oldId });
-    const added = await wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: buildFingerprintScript(profile) }).catch(() => null);
-    if (added && added.identifier) fpScriptIds.set(wc.id, added.identifier);
+    // 不再注入 JS 改 Canvas/WebGL/Audio：注入层改出来的指纹自相矛盾，
+    // Cloudflare Turnstile 一查一个准。只保留 CDP 层的时区/语言/UA，
+    // 这三样跟出口 IP 一致才是真画像；隔离靠独立 session + 一号一代理。
+    fpScriptIds.delete(wc.id);
   } catch { /* CDP 不可用时页面仍可正常使用 */ }
 }
 
@@ -361,7 +368,7 @@ async function autofillCreds(wc, account) {
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     };
-    const visible = (i) => !i.disabled && i.offsetParent !== null;
+    const visible = (i) => !i.disabled && i.getClientRects().length > 0;
     const fill = () => {
       let did = false;
       const pw = [...document.querySelectorAll('input[type="password"]')].find(visible);
@@ -418,7 +425,14 @@ function wireWebContents(wc, account) {
   wc.on('page-title-updated', update);
   wc.on('did-start-loading', update);
   wc.on('did-stop-loading', update);
-  wc.on('did-finish-load', () => { autofillCreds(wc, account).catch(() => {}); });
+  wc.on('did-finish-load', () => {
+    autofillCreds(wc, account).catch(() => {});
+    let n = 0;
+    const timer = setInterval(() => {
+      if (++n > 10 || wc.isDestroyed()) { clearInterval(timer); return; }
+      autofillCreds(wc, account).catch(() => {});
+    }, 1000);
+  });
   wc.on('did-fail-load', (_e, code, desc, _url, isMain) => {
     if (isMain && code !== -3) toast(`页面加载失败（${desc}），可点刷新或切其他账号，Ctrl+B 回侧边栏`);
   });
@@ -895,6 +909,19 @@ function registerIpc() {
     return publicState();
   });
 
+  ipcMain.handle('settings:setFingerprint', async (_e, value) => {
+    settings.fingerprint = !!value;
+    saveState();
+    for (const [id, view] of views) {
+      const acc = accounts.find((a) => a.id === id);
+      if (acc && !view.webContents.isDestroyed()) {
+        await applyFingerprint(view.webContents, acc).catch(() => {});
+        view.webContents.reload();
+      }
+    }
+    broadcast();
+    return publicState();
+  });
   ipcMain.handle('settings:setAutoAssign', (_e, value) => {
     settings.autoAssign = !!value;
     saveState();

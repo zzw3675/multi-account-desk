@@ -5,6 +5,7 @@ let accounts = [];
 let pool = [];
 let autoAssign = true;
 let activeId = null;
+let selectedId = null;
 let editingId = null;
 let toastTimer = null;
 let activeTag = null;
@@ -60,7 +61,7 @@ function render() {
       || (a.note || '').toLowerCase().includes(keyword))
     .forEach((a) => {
       const row = document.createElement('div');
-      row.className = 'account' + (a.id === activeId ? ' active' : '');
+      row.className = 'account' + (a.id === activeId ? ' active' : '') + (a.id === selectedId ? ' selected' : '');
       row.draggable = true;
       row.dataset.id = a.id;
 
@@ -116,13 +117,33 @@ function render() {
       const swap = document.createElement('button');
       swap.textContent = '换IP';
       swap.title = '从代理池换一条空闲代理';
-      swap.onclick = async (e) => {
+      swap.onclick = (e) => {
         e.stopPropagation();
-        try {
-          const data = await window.api.poolSwap(a.id);
-          applyData(data);
-          toast(`「${a.name}」已换代理：${data.proxyMasked}`);
-        } catch (err) { toast(cleanErr(err)); }
+        // 点换IP展开一长条空闲代理列表，自己选一条
+        const existing = row.nextElementSibling;
+        if (existing && existing.classList.contains('swap-list')) { existing.remove(); return; }
+        document.querySelectorAll('.swap-list').forEach((el) => el.remove());
+        const panel = document.createElement('div');
+        panel.className = 'swap-list';
+        const idle = pool.filter((x) => !x.usedBy || x.usedById === a.id);
+        if (!idle.length) {
+          panel.innerHTML = '<div class="swap-empty">没有空闲代理了，先去代理池导入</div>';
+        }
+        for (const item of idle) {
+          const opt = document.createElement('button');
+          opt.className = 'swap-opt' + (item.usedById === a.id ? ' current' : '');
+          const st = item.status ? (item.status.ok ? `${item.status.ip} · ${item.status.ms}ms` : '不通') : '未测';
+          opt.textContent = `${item.masked}  ·  ${st}${item.usedById === a.id ? '  ·  当前' : ''}`;
+          opt.onclick = async (ev) => {
+            ev.stopPropagation();
+            try {
+              applyData(await window.api.poolAssignOne(item.index, a.id));
+              toast(`「${a.name}」已换代理：${item.masked}`);
+            } catch (err) { toast(cleanErr(err)); }
+          };
+          panel.appendChild(opt);
+        }
+        row.after(panel);
       };
       const del = document.createElement('button');
       del.textContent = '删除';
@@ -136,7 +157,8 @@ function render() {
       };
       ops.append(swap, edit, del);
       row.append(avatar, meta, badge, ops);
-      row.onclick = () => window.api.activate(a.id);
+      row.onclick = () => { selectedId = a.id; render(); };
+      row.ondblclick = () => { selectedId = a.id; window.api.activate(a.id); };
 
       row.addEventListener('dragstart', () => row.classList.add('dragging'));
       row.addEventListener('dragend', () => {
@@ -207,6 +229,7 @@ function applyData(data) {
     renderThemeBar();
     const labels = { compact: '密度·紧凑', comfort: '密度·舒适', roomy: '密度·宽松' };
     $('densityBtn').textContent = labels[density] || '密度';
+    $('fingerprintChk').checked = data.settings.fingerprint !== false;
   }
   if ('activeId' in data) activeId = data.activeId || null;
   render();
@@ -562,4 +585,9 @@ $('batchClose').addEventListener('click', () => setMask('batchMask', false));
 $('bPreset').addEventListener('change', () => {
   if ($('bPreset').value !== 'custom') $('bUrl').value = $('bPreset').value;
   else $('bUrl').focus();
+});
+
+$('fingerprintChk').addEventListener('change', async (e) => {
+  applyData(await window.api.setFingerprint(e.target.checked));
+  toast(e.target.checked ? '指纹伪装已开，页面已刷新' : '指纹伪装已关，页面已刷新，去过验证吧');
 });
