@@ -246,7 +246,7 @@ function renderPool() {
 // ---------- 弹窗（打开时藏原生网页视图，防被盖住） ----------
 function setMask(id, open) {
   $(id).hidden = !open;
-  const anyOpen = ['modalMask', 'poolMask', 'confirmMask', 'updateMask', 'settingsMask'].some((m) => !$(m).hidden);
+  const anyOpen = ['modalMask', 'poolMask', 'confirmMask', 'updateMask', 'settingsMask', 'batchMask'].some((m) => !$(m).hidden);
   window.api.setModalOpen(anyOpen);
 }
 let confirmResolve = null;
@@ -388,7 +388,7 @@ $('toggleSidebar').addEventListener('click', () => {
 
 // ---------- 代理池面板 ----------
 
-$('batchBtn').addEventListener('click', () => { setMask('poolMask', true); renderPool(); $('bCreds').focus(); $('bCreds').scrollIntoView({ block: 'center' }); });
+$('batchBtn').addEventListener('click', () => { setMask('batchMask', true); $('bUsers').focus(); });
 $('poolBtn').addEventListener('click', () => { setMask('poolMask', true); renderPool(); $('poolText').focus(); });
 $('poolClose').addEventListener('click', () => setMask('poolMask', false));
 
@@ -442,14 +442,18 @@ $('autoAssignChk').addEventListener('change', async (e) => {
 
 $('batchCreateBtn').addEventListener('click', async () => {
   const count = Number($('bCount').value) || 1;
-  const creds = $('bCreds').value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
-    const m = line.split(/----|\t|,|\s{2,}|\s/).filter(Boolean);
-    return m.length >= 2 ? { username: m[0], password: m.slice(1).join(' ') } : null;
-  }).filter(Boolean);
+  const users = $('bUsers').value.split(/\r?\n/).map((x) => x.trim());
+  const passes = $('bPasses').value.split(/\r?\n/).map((x) => x.trim());
+  const creds = [];
+  for (let i = 0; i < Math.max(users.length, passes.length); i++) {
+    if (users[i] && passes[i]) creds.push({ username: users[i], password: passes[i] });
+  }
+  const url = $('bUrl').value.trim();
+  if (!/^https?:\/\//i.test(url)) { $('batchResult').textContent = '网址必须以 http:// 或 https:// 开头'; return; }
   try {
-    const r = await window.api.createBatch({ url: $('bPreset').value, count, creds });
+    const r = await window.api.createBatch({ url, count, creds });
     applyData(r);
-    setMask('poolMask', false);
+    setMask('batchMask', false);
     toast(`已创建 ${r.created} 个账号，${r.withProxy} 个自动分配了代理${creds.length ? '，账密已存好，打开登录页自动填' : ''}`);
   } catch (err) { toast(cleanErr(err)); }
 });
@@ -510,7 +514,7 @@ window.api.list().then(applyData);
 window.api.onEscape && window.api.onEscape(() => {
   document.body.classList.remove('collapsed');
   window.api.setSidebarWidth(288);
-  ['modalMask', 'poolMask', 'confirmMask', 'updateMask', 'settingsMask'].forEach((m) => { $(m).hidden = true; });
+  ['modalMask', 'poolMask', 'confirmMask', 'updateMask', 'settingsMask', 'batchMask'].forEach((m) => { $(m).hidden = true; });
   window.api.setModalOpen(false);
 });
 
@@ -524,3 +528,9 @@ window.api.onUpdateProgress && window.api.onUpdateProgress(({ phase, percent }) 
 
 $('settingsBtn').addEventListener('click', () => setMask('settingsMask', true));
 $('settingsClose').addEventListener('click', () => setMask('settingsMask', false));
+
+$('batchClose').addEventListener('click', () => setMask('batchMask', false));
+$('bPreset').addEventListener('change', () => {
+  if ($('bPreset').value !== 'custom') $('bUrl').value = $('bPreset').value;
+  else $('bUrl').focus();
+});
